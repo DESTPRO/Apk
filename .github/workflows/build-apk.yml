@@ -312,46 +312,74 @@ jobs:
               html = html.replace("    detonateNuke(x, y) {\n        this.audio.nuke();", "    detonateNuke(x, y) {\n        this.audio.nuke();\n        const _nukeVoice = (window.__KP_APPRECIATION_FILES || []).includes('nuke');\n        if (_nukeVoice && window.playGameAppreciation) window.playGameAppreciation(\"NUKE!\");", 1)
               html = html.replace("this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills);", "this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills, _nukeVoice);", 1)
 
-          if "KP_V27_R_FIX_APPLIED" not in html:
+          if "KP_V28_ALT_R_APPLIED" not in html:
               html = html.replace(".arcade-xp-strip { grid-template-columns: 1fr; gap: 9px; }", ".arcade-xp-strip { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }\n  .arcade-xp-strip .xp-bar-wrap { grid-column: 1 / -1; }\n  .arcade-rank-badge { min-width: 0; }\n  .rank-meta { min-width: 0; }\n  .rank-meta strong, .rank-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }", 1)
               html = html.replace("        if(e.key === ' ') {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }", "        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }", 1)
               html = html.replace("        // 1. Space Bar (Grenade)\n        if(e.code === 'Space') { \n            e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }", "        // 1. Space Bar (Grenade)\n        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) { \n            if (e.preventDefault) e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }", 1)
 
-              # Fix Game 1 (SpaceTyper) handleKeyDown & hiddenInput on result modal / R key
-              html = html.replace(
-                  "    handleKeyDown(e) {\n        if(this.state !== 'PLAYING') return;",
-                  "    handleKeyDown(e) {\n        const _rm1 = document.getElementById('gameResultModal');\n        const _ro1 = _rm1 && !_rm1.classList.contains('hidden') && _rm1.style.display !== 'none';\n        if (_ro1 || this.state === 'GAMEOVER') {\n            const _k1 = (e.key || '').toLowerCase();\n            if (_ro1 && (((_k1 === 'r' || e.code === 'KeyR' || e.keyCode === 82) && !e.ctrlKey && !e.metaKey && !e.altKey) || (e.key === 'Enter' && e.shiftKey))) {\n                if (e.preventDefault) e.preventDefault(); if (e.stopPropagation) e.stopPropagation();\n                if (window.typingGamesModule) window.typingGamesModule.replayCurrent(); return;\n            }\n            return;\n        }\n        if(this.state !== 'PLAYING') return;",
-                  1
-              )
-              html = html.replace(
-                  "                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    if(char !== ' ') {\n                        // Keyboard input ko direct bhej raha hai\n                        this.handleKeyDown({ key: char, preventDefault: () => {} });\n                    }\n                }",
-                  "                const _rm1i = document.getElementById('gameResultModal');\n                if (_rm1i && !_rm1i.classList.contains('hidden') && _rm1i.style.display !== 'none') {\n                    const _rv1 = (e.target.value || '').toLowerCase(); e.target.value = '';\n                    if (_rv1.includes('r') && window.typingGamesModule) window.typingGamesModule.replayCurrent(); return;\n                }\n                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    this.handleKeyDown({ key: char, code: char === ' ' ? 'Space' : undefined, preventDefault: () => {} });\n                }",
-                  1
-              )
+              html = html.replace('<button id="playAgainBtn" class="dest-btn-primary">PLAY AGAIN [R]</button>', '<button id="playAgainBtn" class="dest-btn-primary">PLAY AGAIN [ALT+R]</button>', 1)
+              html = html.replace('<span>Replay After Game Over</span><span class="sc-keys"><span class="kbd">R</span> or <span class="kbd">Shift</span>+<span class="kbd">Enter</span></span>', '<span>Replay After Game Over</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">R</span> or <span class="kbd">Shift</span>+<span class="kbd">Enter</span></span>', 1)
 
-              # Fix Game 5 (TypingSurvivor) handleKeyDown & hiddenInput on result modal / R key
-              html = html.replace(
-                  "        handleKeyDown(e) {\n        if(!this.STATE.isPlaying) return;",
-                  "        handleKeyDown(e) {\n        const _rm5 = document.getElementById('gameResultModal');\n        const _ro5 = _rm5 && !_rm5.classList.contains('hidden') && _rm5.style.display !== 'none';\n        if (_ro5 || !this.STATE.isPlaying) {\n            const _k5 = (e.key || '').toLowerCase();\n            if (_ro5 && (((_k5 === 'r' || e.code === 'KeyR' || e.keyCode === 82) && !e.ctrlKey && !e.metaKey && !e.altKey) || (e.key === 'Enter' && e.shiftKey))) {\n                if (e.preventDefault) e.preventDefault(); if (e.stopPropagation) e.stopPropagation();\n                if (window.typingGamesModule) window.typingGamesModule.replayCurrent(); return;\n            }\n            return;\n        }",
-                  1
-              )
-              html = html.replace(
-                  "                if(val.length > 0) {\n                    let char = val.slice(-1);\n                    if(/[A-Z]/.test(char)) {\n                        this.handleInput(char);\n                    }\n                }",
-                  "                const _rm5i = document.getElementById('gameResultModal');\n                if (_rm5i && !_rm5i.classList.contains('hidden') && _rm5i.style.display !== 'none') {\n                    const _rv5 = (e.target.value || '').toLowerCase(); e.target.value = '';\n                    if (_rv5.includes('r') && window.typingGamesModule) window.typingGamesModule.replayCurrent(); return;\n                }\n                if(val.length > 0) {\n                    let rawCh = val.slice(-1);\n                    if(rawCh === ' ') { this.handleSpace(); } else { let char = rawCh.toUpperCase(); if(/[A-Z]/.test(char)) this.handleInput(char); }\n                }",
-                  1
-              )
+              gh_kd_old = """    document.addEventListener('keydown', (e) => {
+      if (!this.isArenaOpen) return;
+      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();
+      const modal = document.getElementById('gameResultModal');
+      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';
+      if (isResultOpen) {
+        if ((e.key === 'r' || e.key === 'R') || (e.key === 'Enter' && e.shiftKey)) {
+          e.preventDefault();
+          this.replayCurrent();
+        } else if (e.key === 'Enter' || e.key === 'Escape') {
+          e.preventDefault();
+          this.exitToDashboard();
+        }
+      }
+    });"""
+              gh_kd_new = """    const handleArenaResultKey = (e) => {
+      if (!this.isArenaOpen) return;
+      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();
+      const modal = document.getElementById('gameResultModal');
+      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';
+      if (!isResultOpen) return;
+      const k = (e.key || '').toLowerCase();
+      const isAltR = e.altKey && !e.ctrlKey && !e.metaKey && (k === 'r' || e.code === 'KeyR' || e.keyCode === 82);
+      const isShiftEnter = (e.key === 'Enter' || e.code === 'Enter') && e.shiftKey;
+      if (isAltR || isShiftEnter) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const hi = document.getElementById('hiddenGameInput');
+        if (hi) { hi.value = ''; hi.blur(); }
+        this.replayCurrent();
+      } else if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'Escape' || e.code === 'Escape')) {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        const hi = document.getElementById('hiddenGameInput');
+        if (hi) { hi.value = ''; hi.blur(); }
+        this.exitToDashboard();
+      }
+    };
+    document.addEventListener('keydown', handleArenaResultKey, true);"""
+              assert html.count(gh_kd_old) == 1, f"gh_kd_old count={html.count(gh_kd_old)}"
+              html = html.replace(gh_kd_old, gh_kd_new, 1)
 
-              html = html.replace(
-                  "  replayCurrent() {\n    const key = this.activeGameKey || 'spaceTyper';",
-                  "  replayCurrent() {\n    const _hiC = document.getElementById('hiddenGameInput'); if (_hiC) { _hiC.value = ''; _hiC.blur(); }\n    const key = this.activeGameKey || 'spaceTyper';",
-                  1
-              )
+              arena_guard_old = "if (window.typingGamesModule && window.typingGamesModule.isArenaOpen) return;"
+              arena_guard_new = """if (window.typingGamesModule && window.typingGamesModule.isArenaOpen) {
+      const rm = document.getElementById('gameResultModal');
+      const ro = rm && !rm.classList.contains('hidden') && rm.style.display !== 'none';
+      const lk = (e.key || '').toLowerCase();
+      if (ro && ((e.altKey && !e.ctrlKey && !e.metaKey && (lk === 'r' || e.code === 'KeyR' || e.keyCode === 82)) || ((e.key === 'Enter' || e.code === 'Enter') && e.shiftKey))) {
+        e.preventDefault();
+        window.typingGamesModule.replayCurrent();
+      }
+      return;
+    }"""
+              html = html.replace(arena_guard_old, arena_guard_new, 1)
 
               html = html.replace("    if (performance.now() - state.lastPhysicalKeyTs < 38) { syncHiddenInput(); return; }", "    if (performance.now() - state.lastPhysicalKeyTs < 90) { syncHiddenInput(); return; }", 1)
               html = html.replace("    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const k = (e.key || '').toLowerCase();", "    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const codeMap = { KeyR:'r', KeyW:'w', KeyG:'g', Digit1:'1', Digit2:'2', Digit3:'3', Digit4:'4', Numpad1:'1', Numpad2:'2', Numpad3:'3', Numpad4:'4', KeyL:'l', KeyS:'s', KeyK:'k', KeyH:'h', KeyF:'f', KeyZ:'z', Comma:',', Slash:'/' };\n      const k = (codeMap[e.code] || (e.key && e.key.length === 1 ? e.key : '') || '').toLowerCase();", 1)
               html = html.replace("      if (e.key >= '1' && e.key <= '5' && !e.ctrlKey && !e.metaKey) {\n        e.preventDefault();\n        const gKey = gameKeys[parseInt(e.key, 10) - 1];", "      const hubDigitMatch = (e.key >= '1' && e.key <= '5') ? parseInt(e.key, 10) : ((/^Digit[1-5]$/.test(e.code || '') || /^Numpad[1-5]$/.test(e.code || '')) ? parseInt(e.code.slice(-1), 10) : 0);\n      if (hubDigitMatch >= 1 && hubDigitMatch <= 5 && !e.ctrlKey && !e.metaKey) {\n        e.preventDefault();\n        const gKey = gameKeys[hubDigitMatch - 1];", 1)
-              html = html.replace("      if ((lk === 'r' && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {", "      if (((lk === 'r' || e.code === 'KeyR') && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {", 1)
-              html = html.replace('</body>', '<script>/* KP_V27_R_FIX_APPLIED */</script>\n</body>', 1)
+
+              html = html.replace('</body>', '<script>/* KP_V28_ALT_R_APPLIED */</script>\n</body>', 1)
 
           with open(html_path, "w", encoding="utf-8") as f:
               f.write(html)
