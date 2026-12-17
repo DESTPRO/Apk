@@ -1,0 +1,85 @@
+name: Build KeyPulse Offline APK
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Unpack ZIP automatically if uploaded as single archive
+        run: |
+          if [ ! -f "settings.gradle" ]; then
+            ZIP_FILE=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
+            if [ -n "$ZIP_FILE" ]; then
+              echo "Detected $ZIP_FILE — unpacking project..."
+              mkdir -p _kp_unpack
+              unzip -oq "$ZIP_FILE" -d _kp_unpack
+              if [ -f "_kp_unpack/settings.gradle" ]; then
+                cp -rf _kp_unpack/. .
+              else
+                SUBDIR=$(find _kp_unpack -maxdepth 2 -name "settings.gradle" -printf "%h\n" | head -n 1)
+                if [ -n "$SUBDIR" ]; then
+                  cp -rf "$SUBDIR"/. .
+                fi
+              fi
+              rm -rf _kp_unpack
+            fi
+          fi
+          test -f "settings.gradle" || { echo "ERROR: settings.gradle not found!"; exit 1; }
+          test -f "app/src/main/assets/www/index.html" || { echo "ERROR: www/index.html not found!"; exit 1; }
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Android SDK 34 & Licenses
+        run: |
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+          fi
+
+      - name: Build Debug APK
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk KeyPulse-Studio-Offline.apk
+          ls -lh KeyPulse-Studio-Offline.apk
+
+      - name: Upload APK Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: KeyPulse-Studio-APK
+          path: KeyPulse-Studio-Offline.apk
+          retention-days: 30
+
+      - name: Publish Direct Download Release
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release view latest >/dev/null 2>&1 || gh release create latest --title "KeyPulse Offline APK (Latest)" --notes "Direct offline-ready Android APK build."
+          gh release upload latest KeyPulse-Studio-Offline.apk --clobber
