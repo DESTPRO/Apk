@@ -362,18 +362,24 @@ jobs:
               assert html.count(gh_kd_old) == 1, f"gh_kd_old count={html.count(gh_kd_old)}"
               html = html.replace(gh_kd_old, gh_kd_new, 1)
 
-              arena_guard_old = "if (window.typingGamesModule && window.typingGamesModule.isArenaOpen) return;"
-              arena_guard_new = """if (window.typingGamesModule && window.typingGamesModule.isArenaOpen) {
-      const rm = document.getElementById('gameResultModal');
-      const ro = rm && !rm.classList.contains('hidden') && rm.style.display !== 'none';
-      const lk = (e.key || '').toLowerCase();
-      if (ro && ((e.altKey && !e.ctrlKey && !e.metaKey && (lk === 'r' || e.code === 'KeyR' || e.keyCode === 82)) || ((e.key === 'Enter' || e.code === 'Enter') && e.shiftKey))) {
-        e.preventDefault();
-        window.typingGamesModule.replayCurrent();
-      }
-      return;
-    }"""
-              html = html.replace(arena_guard_old, arena_guard_new, 1)
+              exact_target = (
+                  "  window.addEventListener('keydown', (e) => {\n"
+                  "    if (window.typingGamesModule && window.typingGamesModule.isArenaOpen) return;"
+              )
+              exact_repl = (
+                  "  window.addEventListener('keydown', (e) => {\n"
+                  "    if (window.typingGamesModule && window.typingGamesModule.isArenaOpen) {\n"
+                  "      const rm = document.getElementById('gameResultModal');\n"
+                  "      const ro = rm && !rm.classList.contains('hidden') && rm.style.display !== 'none';\n"
+                  "      const lk = (e.key || '').toLowerCase();\n"
+                  "      if (ro && ((e.altKey && !e.ctrlKey && !e.metaKey && (lk === 'r' || e.code === 'KeyR' || e.keyCode === 82)) || ((e.key === 'Enter' || e.code === 'Enter') && e.shiftKey))) {\n"
+                  "        e.preventDefault();\n"
+                  "        window.typingGamesModule.replayCurrent();\n"
+                  "      }\n"
+                  "      return;\n"
+                  "    }"
+              )
+              html = html.replace(exact_target, exact_repl, 1)
 
               html = html.replace("    if (performance.now() - state.lastPhysicalKeyTs < 38) { syncHiddenInput(); return; }", "    if (performance.now() - state.lastPhysicalKeyTs < 90) { syncHiddenInput(); return; }", 1)
               html = html.replace("    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const k = (e.key || '').toLowerCase();", "    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const codeMap = { KeyR:'r', KeyW:'w', KeyG:'g', Digit1:'1', Digit2:'2', Digit3:'3', Digit4:'4', Numpad1:'1', Numpad2:'2', Numpad3:'3', Numpad4:'4', KeyL:'l', KeyS:'s', KeyK:'k', KeyH:'h', KeyF:'f', KeyZ:'z', Comma:',', Slash:'/' };\n      const k = (codeMap[e.code] || (e.key && e.key.length === 1 ? e.key : '') || '').toLowerCase();", 1)
@@ -383,7 +389,7 @@ jobs:
 
           with open(html_path, "w", encoding="utf-8") as f:
               f.write(html)
-          print("Patched index.html cleanly!")
+          print("Patched index.html with Alt+R replay shortcut cleanly!")
           PYEOF
 
       - name: Bundle custom typing & appreciation MP3 sounds into APK
