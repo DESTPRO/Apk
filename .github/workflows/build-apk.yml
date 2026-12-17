@@ -188,16 +188,376 @@ jobs:
           print(f"Applied custom logo from {logo_path} (size={w}x{h}, transparent={is_transparent}, full_bleed={full_bleed}, bg={bg_hex})")
           PYEOF
 
-      - name: Bundle custom MP3 typing sounds into APK
+      - name: Remove Sign-In, Leaderboard & Firebase + Enable Appreciation MP3 Engine
         run: |
           python3 - <<'PYEOF'
-          import os, shutil
+          import os, re
+
+          html_path = "app/src/main/assets/www/index.html"
+          with open(html_path, "r", encoding="utf-8") as f:
+              html = f.read()
+
+          # Guard: skip full removal if already applied, still ensure appreciation hook exists
+          already_cleaned = ("KP_OFFLINE_NO_AUTH_LB_V1" in html)
+
+          if not already_cleaned:
+              def sub_req(pattern, repl, text, label, flags=0, count=0):
+                  new_text, n = re.subn(pattern, repl, text, count=count, flags=flags)
+                  if n == 0:
+                      print(f"Note: pattern '{label}' not found (may already be removed)")
+                  else:
+                      print(f"Removed/updated '{label}' ({n}x)")
+                  return new_text
+
+              # 1. Remove header Cloud/Sign-In pill button
+              html = sub_req(
+                  r'\s*<button class="cloud-pill" id="btnCloudProfile"[^>]*>.*?</button>',
+                  '', html, 'btnCloudProfile', flags=re.S, count=1
+              )
+
+              # 2. Remove Arcade Hero Leaderboard button container
+              html = sub_req(
+                  r'\s*<div class="arcade-hero-actions">\s*<button class="arcade-lb-btn" id="btnOpenLeaderboard".*?</div>',
+                  '', html, 'btnOpenLeaderboard', flags=re.S, count=1
+              )
+
+              # 3. Update Arcade subtitle (no leaderboard 'L' shortcut mention) & player tag
+              html = html.replace(
+                  '<span id="arcadePlayerTag">Guest · Local</span>',
+                  '<span id="arcadePlayerTag">Offline · Saved on device</span>'
+              )
+
+              # 4. Remove World #1 telemetry tiles from all 5 game cards & change grid to 2 columns
+              html = sub_req(
+                  r'\s*<div class="tele-box world"><span>World #1</span><b class="hub-world-best">[^<]*</b></div>',
+                  '', html, 'hub-world-best tiles', flags=re.S
+              )
+              html = html.replace(
+                  ".arcade-telemetry {\n  display: grid;\n  grid-template-columns: repeat(3, 1fr);",
+                  ".arcade-telemetry {\n  display: grid;\n  grid-template-columns: repeat(2, 1fr);"
+              )
+
+              # 5. Remove mini trophy leaderboard buttons from all 5 game cards
+              html = sub_req(
+                  r'\s*<button class="hub-lb-mini"[^>]*>.*?</button>',
+                  '', html, 'hub-lb-mini buttons', flags=re.S
+              )
+
+              # 6. Remove Cloud Account & Sync Modal + Global Leaderboard Modal HTML
+              html = sub_req(
+                  r'\s*<!-- CLOUD ACCOUNT & SYNC MODAL -->\s*<div class="modal-backdrop" id="cloudModal">.*?</div>\s*(?=<!-- GLOBAL LEADERBOARD MODAL -->)',
+                  '\n', html, 'cloudModal HTML', flags=re.S, count=1
+              )
+              html = sub_req(
+                  r'\s*<!-- GLOBAL LEADERBOARD MODAL -->\s*<div class="modal-backdrop" id="leaderboardModal">.*?</div>\s*(?=<!-- LONG-PRESS RADIAL PROGRESS RING -->)',
+                  '\n', html, 'leaderboardModal HTML', flags=re.S, count=1
+              )
+
+              # 7. Clean shortcuts modal entries referencing Cloud, Leaderboard, Alt+C, Alt+B, L
+              html = html.replace(
+                  '<span>Sound / Key Map / History / Cloud</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">S</span>/<span class="kbd">K</span>/<span class="kbd">H</span>/<span class="kbd">C</span></span>',
+                  '<span>Sound / Key Map / History</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">S</span>/<span class="kbd">K</span>/<span class="kbd">H</span></span>'
+              )
+              html = html.replace(
+                  '<span>Global Leaderboard / Settings</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">B</span> / <span class="kbd">Alt</span>+<span class="kbd">,</span></span>',
+                  '<span>Studio Settings</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">,</span></span>'
+              )
+              html = sub_req(
+                  r'\s*<div class="sc-row"><span>Open Global Leaderboard</span>.*?</div>',
+                  '', html, 'Shortcuts LB row', flags=re.S, count=1
+              )
+
+              # 8. Replace Firebase config & KeyPulseCloud IIFE with lightweight 100% offline shim (keeps local XP & LevelEngine!)
+              html = sub_req(
+                  r'/\* =+\s+FIREBASE CLOUD SYNC, XP LEVEL ENGINE & GLOBAL LEADERBOARD\s+=+ \*/\s*const firebaseConfig = \{.*?\};',
+                  '/* KP_OFFLINE_NO_AUTH_LB_V1: 100% Offline Local Mode (No Sign-In / No Leaderboard / No Firebase) */',
+                  html, 'firebaseConfig', flags=re.S, count=1
+              )
+              offline_cloud_shim = (
+                  "window.KeyPulseCloud = {\n"
+                  "  init: function() { if (window.LevelEngine) window.LevelEngine.refreshUI(); },\n"
+                  "  scheduleProfileSync: function() {},\n"
+                  "  refreshWorldRecordsOnHub: function() {},\n"
+                  "  updateCloudStatsDisplay: function() { if (window.LevelEngine) window.LevelEngine.refreshUI(); },\n"
+                  "  recordTypingSession: function(summary) {\n"
+                  "    if (window.LevelEngine && summary) {\n"
+                  "      var earnedXP = Math.max(8, Math.round((summary.wpm || 0) * 0.45 + (summary.acc || 0) * 0.15));\n"
+                  "      window.LevelEngine.addXP(earnedXP);\n"
+                  "    }\n"
+                  "  },\n"
+                  "  submitGameScore: function() {}\n"
+                  "};"
+              )
+              html = sub_req(
+                  r'window\.KeyPulseCloud = \(\(\) => \{.*?\n\}\)\(\);',
+                  offline_cloud_shim, html, 'KeyPulseCloud IIFE', flags=re.S, count=1
+              )
+              html = sub_req(
+                  r'window\.submitToLeaderboard = function\(gameKey, score, wpm, acc\) \{.*?\n\};',
+                  'window.submitToLeaderboard = function() {};',
+                  html, 'submitToLeaderboard', flags=re.S, count=1
+              )
+
+              # 9. Remove Alt+C, Alt+B, and Games Hub 'L' keyboard shortcut handlers
+              html = sub_req(
+                  r"\s*if \(k === 'c'\) \{ e\.preventDefault\(\); openModal\('cloudModal'\); return; \}",
+                  '', html, 'Alt+C shortcut', count=1
+              )
+              html = sub_req(
+                  r"\s*if \(k === 'b'\) \{ e\.preventDefault\(\); window\.openKeyPulseLeaderboard\(\); return; \}",
+                  '', html, 'Alt+B shortcut', count=1
+              )
+              html = sub_req(
+                  r"\s*if \(\(e\.key === 'l' \|\| e\.key === 'L'\) && !e\.ctrlKey && !e\.metaKey\) \{\s*e\.preventDefault\(\);\s*window\.openKeyPulseLeaderboard\([^)]*\);\s*return;\s*\}",
+                  '', html, 'Games Hub L shortcut', flags=re.S, count=1
+              )
+              html = html.replace(
+                  '// GAMES HUB QUICK SHORTCUTS (1-5 launch games, L leaderboard, ? shortcuts)',
+                  '// GAMES HUB QUICK SHORTCUTS (1-5 launch games, ? shortcuts)'
+              )
+
+              # 10. Remove Cloud & Leaderboard DOM event listeners (prevents null TypeError crashes!)
+              html = sub_req(
+                  r"\s*\$\('btnCloudProfile'\)\.onclick = \(\) => \{.*?\}\);\s*(?=/\* -+\s+ANIMATED LONG-PRESS)",
+                  '\n\n  ', html, 'Cloud & LB DOM bindings', flags=re.S, count=1
+              )
+
+              # 11. Remove mini trophy button listener inside StudioGamesHost.bindControls()
+              html = sub_req(
+                  r"\s*const lbBtn = card\.querySelector\('\.hub-lb-mini'\);",
+                  '', html, 'lbBtn querySelector', count=1
+              )
+              html = sub_req(
+                  r"\s*if \(lbBtn\) lbBtn\.addEventListener\('click', \(e\) => \{\s*e\.stopPropagation\(\);\s*if \(window\.openKeyPulseLeaderboard\)[^}]*\}\);",
+                  '', html, 'lbBtn click listener', flags=re.S, count=1
+              )
+
+              # 12. Update FEATURE_HELP text (remove cloud/leaderboard mentions)
+              html = html.replace(
+                  "tip: 'Arcade me khelne se XP milti hai, Level badhta hai aur Global Leaderboard par rank banti hai.'",
+                  "tip: 'Arcade me khelne se XP milti hai aur aapka Level & Best Score device par save rehta hai.'"
+              )
+              html = html.replace(
+                  "tip: 'ROOKIE PILOT se TYPING GOD tak ka safar aapke cloud profile me save rehta hai.'",
+                  "tip: 'ROOKIE PILOT se TYPING GOD tak ka safar aapke device par offline save rehta hai.'"
+              )
+
+              # 13. Disable remote Firebase script loading in offline loader (zero cloud requests!)
+              html = sub_req(
+                  r'\s*async function loadFirebaseWhenOnline\(\) \{.*?\n  \}',
+                  '', html, 'loadFirebaseWhenOnline fn', flags=re.S, count=1
+              )
+              html = re.sub(r'\s*loadFirebaseWhenOnline\(\);', '', html)
+              html = re.sub(r'\s*let _cloudLoaderStarted = false;', '', html)
+
+              # 14. Clean getActiveUserId() so local game scores stay consistent under existing 'guest' prefix if no cached uid
+              # (Leave getActiveUserId intact so existing saved localStorage high scores aren't lost!)
+
+          # 15. Install Game Appreciation MP3 Audio Engine (idempotent!)
+          if "window.playGameAppreciation" not in html:
+              appreciation_js = r"""
+          /* =========================================================
+             OFFLINE GAME APPRECIATION MP3 AUDIO ENGINE
+             Auto-plays uploaded MP3 voice/SFX files matching combo greetings
+             (zero 404s via build-time window.__KP_APPRECIATION_FILES manifest)
+          ========================================================= */
+          (function () {
+            window.__KP_APPRECIATION_FILES = window.__KP_APPRECIATION_FILES || [];
+            const _appBuffers = {};
+            const _appLoading = {};
+            let _activeSrc = null;
+            let _appCtx = null;
+
+            function normSlug(text) {
+              return String(text || '')
+                .toLowerCase()
+                .replace(/[!?.]+/g, '')
+                .replace(/[^a-z0-9]+/g, '_')
+                .replace(/^_+|_+$/g, '');
+            }
+
+            function getAppCtx() {
+              if (window.typingGamesModule && window.typingGamesModule.audioCtx) {
+                _appCtx = window.typingGamesModule.audioCtx;
+              } else if (!_appCtx) {
+                const AC = window.AudioContext || window.webkitAudioContext;
+                if (AC) _appCtx = new AC();
+              }
+              if (_appCtx && _appCtx.state === 'suspended') {
+                _appCtx.resume().catch(() => {});
+              }
+              return _appCtx;
+            }
+
+            function getAppVolume() {
+              try {
+                const p = JSON.parse(localStorage.getItem('keypulse_v6_prefs') || '{}');
+                if (p.sound === 'off') return 0;
+                if (p.sound === 'soft') return 0.55;
+              } catch (_) {}
+              if (window.typingGamesModule && !window.typingGamesModule.soundEnabled) return 0;
+              return 1.0;
+            }
+
+            async function loadAppBuffer(slug) {
+              if (_appBuffers[slug] || _appLoading[slug]) return _appBuffers[slug] || null;
+              const avail = window.__KP_APPRECIATION_FILES || [];
+              if (!avail.includes(slug)) return null;
+              const ctx = getAppCtx();
+              if (!ctx) return null;
+              _appLoading[slug] = true;
+              try {
+                const res = await fetch(slug + '.mp3');
+                if (!res.ok) return null;
+                const ab = await res.arrayBuffer();
+                const buf = await ctx.decodeAudioData(ab);
+                _appBuffers[slug] = buf;
+                return buf;
+              } catch (_) {
+                return null;
+              } finally {
+                _appLoading[slug] = false;
+              }
+            }
+
+            function preloadAllAppreciation() {
+              const avail = window.__KP_APPRECIATION_FILES || [];
+              if (!avail.length) return;
+              avail.forEach((slug) => loadAppBuffer(slug));
+            }
+
+            ['pointerdown', 'keydown'].forEach((evt) => {
+              window.addEventListener(evt, preloadAllAppreciation, { once: true, passive: true });
+            });
+
+            window.playGameAppreciation = async function (rawText) {
+              const vol = getAppVolume();
+              if (vol <= 0) return;
+              const slug = normSlug(rawText);
+              if (!slug) return;
+              const avail = window.__KP_APPRECIATION_FILES || [];
+              if (!avail.includes(slug)) return;
+              const ctx = getAppCtx();
+              if (!ctx) return;
+              const buf = _appBuffers[slug] || await loadAppBuffer(slug);
+              if (!buf) return;
+              try {
+                if (_activeSrc) {
+                  try { _activeSrc.stop(0); } catch (_) {}
+                  _activeSrc = null;
+                }
+                const src = ctx.createBufferSource();
+                src.buffer = buf;
+                const gain = ctx.createGain();
+                gain.gain.setValueAtTime(vol, ctx.currentTime);
+                src.connect(gain);
+                gain.connect(ctx.destination);
+                _activeSrc = src;
+                src.onended = () => {
+                  if (_activeSrc === src) _activeSrc = null;
+                  try { src.disconnect(); gain.disconnect(); } catch (_) {}
+                };
+                src.start(0);
+              } catch (_) {}
+            };
+          })();
+          """
+              html = html.replace('</body>', f'<script>{appreciation_js}</script>\n</body>', 1)
+              print("Installed window.playGameAppreciation audio engine")
+
+          # 16. Wire playGameAppreciation() into all 4 games' greeting triggers (idempotent!)
+          hook_replacements = [
+              (
+                  '                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    this.greetings.push({',
+                  '                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    if (window.playGameAppreciation) window.playGameAppreciation(text);\n                    this.greetings.push({'
+              ),
+              (
+                  '                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GODLIKE!",',
+                  '                    { const _gt = this.greetingWords[this.combo] || "GODLIKE!"; if (window.playGameAppreciation) window.playGameAppreciation(_gt); }\n                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GODLIKE!",'
+              ),
+              (
+                  '                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GRANDMASTER!",',
+                  '                    { const _gt = this.greetingWords[this.combo] || "GRANDMASTER!"; if (window.playGameAppreciation) window.playGameAppreciation(_gt); }\n                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GRANDMASTER!",'
+              ),
+              (
+                  '        this.greetings.push({\n            text: "SUPER STRIKE!",',
+                  '        if (window.playGameAppreciation) window.playGameAppreciation("SUPER STRIKE!");\n        this.greetings.push({\n            text: "SUPER STRIKE!",'
+              ),
+          ]
+          for old_s, new_s in hook_replacements:
+              if old_s in html and new_s not in html:
+                  cnt = html.count(old_s)
+                  html = html.replace(old_s, new_s)
+                  print(f"Wired appreciation hook ({cnt}x)")
+
+          # 17. Wire Typing Survivor appreciation hooks (Wave Up, Max HP Restored, Nuke) — idempotent & whitespace-safe
+          if 'window.playGameAppreciation("NUKE!")' not in html:
+              ts_sig_pat = r'(    registerKills\(count\)\s*\{\s*\n\s*if \(count <= 0\) return;)'
+              ts_sig_rep = r'    registerKills(count, suppressVoice = false) {\n        if (count <= 0) return;\n        let _tsVoicePlayed = false;'
+              html, n1 = re.subn(ts_sig_pat, ts_sig_rep, html, count=1)
+
+              ts_heal_old = "            this.audio.heal();"
+              ts_heal_new = (
+                  "            this.audio.heal();\n"
+                  "            if (!suppressVoice && (window.__KP_APPRECIATION_FILES || []).includes('max_hp_restored') && window.playGameAppreciation) {\n"
+                  "                window.playGameAppreciation(\"MAX HP RESTORED!\");\n"
+                  "                _tsVoicePlayed = true;\n"
+                  "            }"
+              )
+              n2 = html.count(ts_heal_old)
+              if n2 == 1:
+                  html = html.replace(ts_heal_old, ts_heal_new, 1)
+
+              ts_wave_old = "            this.STATE.wave++; this.STATE.waveKills = 0; this.STATE.speedMultiplier += 0.15;"
+              ts_wave_new = (
+                  "            this.STATE.wave++; this.STATE.waveKills = 0; this.STATE.speedMultiplier += 0.15;\n"
+                  "            if (!suppressVoice && !_tsVoicePlayed && (window.__KP_APPRECIATION_FILES || []).includes('wave_up') && window.playGameAppreciation) {\n"
+                  "                window.playGameAppreciation(\"WAVE UP!\");\n"
+                  "            }\n"
+                  "            const waveText = document.createElement('div'); waveText.className = 'ts-heal-text';\n"
+                  "            waveText.style.color = '#00e5ff'; waveText.style.top = '32%'; waveText.innerText = 'WAVE ' + this.STATE.wave + '!';\n"
+                  "            this.DOM.world.appendChild(waveText); setTimeout(() => waveText.remove(), 1800);"
+              )
+              n3 = html.count(ts_wave_old)
+              if n3 == 1:
+                  html = html.replace(ts_wave_old, ts_wave_new, 1)
+
+              ts_nuke_old = "    detonateNuke(x, y) {\n        this.audio.nuke();"
+              ts_nuke_new = (
+                  "    detonateNuke(x, y) {\n"
+                  "        this.audio.nuke();\n"
+                  "        const _nukeVoice = (window.__KP_APPRECIATION_FILES || []).includes('nuke');\n"
+                  "        if (_nukeVoice && window.playGameAppreciation) window.playGameAppreciation(\"NUKE!\");"
+              )
+              n4 = html.count(ts_nuke_old)
+              if n4 == 1:
+                  html = html.replace(ts_nuke_old, ts_nuke_new, 1)
+
+              ts_nk_call_old = "this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills);"
+              ts_nk_call_new = "this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills, _nukeVoice);"
+              n5 = html.count(ts_nk_call_old)
+              if n5 == 1:
+                  html = html.replace(ts_nk_call_old, ts_nk_call_new, 1)
+
+              print(f"Wired Typing Survivor hooks: sig={n1}, heal={n2}, wave={n3}, nuke={n4}, guard={n5}")
+              if not (n1 == 1 and n2 == 1 and n3 == 1 and n4 == 1 and n5 == 1):
+                  raise SystemExit(f"ERROR: Typing Survivor hook mismatch (sig={n1}, heal={n2}, wave={n3}, nuke={n4}, guard={n5})")
+
+          with open(html_path, "w", encoding="utf-8") as f:
+              f.write(html)
+          print("Offline cleanup & appreciation patch complete!")
+          PYEOF
+
+      - name: Bundle custom typing & appreciation MP3 sounds into APK
+        run: |
+          python3 - <<'PYEOF'
+          import os, re, shutil, json
 
           www_dir = "app/src/main/assets/www"
           os.makedirs(www_dir, exist_ok=True)
 
-          # Canonical names match index.html MP3_CANDIDATES[slot][0] (zero 404s on case-sensitive Android assets)
-          canonical = {
+          # Typing sound canonical names (match index.html MP3_CANDIDATES)
+          typing_canonical = {
               "typing.mp3": "typing.mp3",
               "error.mp3": "Error.mp3",
               "enter.mp3": "Enter.mp3",
@@ -205,6 +565,34 @@ jobs:
               "space.mp3": "Space.mp3",
               "backspace.mp3": "Backspace.mp3",
           }
+
+          # All 25 unique appreciation voice/SFX slugs (Space Typer, Word Rush, Typing Racer, Keyboard Ninja, Typing Survivor)
+          appreciation_slugs = {
+              "good", "awesome", "unstoppable", "dominating", "rampage", "godlike",
+              "nice", "electric", "shocking", "overload",
+              "drift", "turbo", "burnout", "untouchable", "supersonic",
+              "sharp", "sliced", "assassin", "shinobi", "master", "grandmaster",
+              "super_strike",
+              "wave_up", "max_hp_restored", "nuke",
+          }
+
+          # Helpful filename aliases for Typing Survivor sounds
+          appreciation_aliases = {
+              "wave": "wave_up",
+              "waveup": "wave_up",
+              "next_wave": "wave_up",
+              "max_hp": "max_hp_restored",
+              "maxhp": "max_hp_restored",
+              "hp_restored": "max_hp_restored",
+              "heal": "max_hp_restored",
+              "full_hp": "max_hp_restored",
+              "nuke_grenade": "nuke",
+              "grenade": "nuke",
+          }
+
+          def norm_slug(filename):
+              stem = os.path.splitext(filename)[0]
+              return re.sub(r'^_+|_+$', '', re.sub(r'[^a-z0-9]+', '_', stem.lower().replace('!', '').replace('?', '')))
 
           skip_dirs = {".git", "_kp_unpack", "app"}
           found = []
@@ -221,42 +609,80 @@ jobs:
                       if os.path.getsize(full) > 0:
                           found.append((full, fn))
 
-          # Also check sounds/ inside app/src/main/assets/www if user unpacked them there
           if not found:
               print("No custom MP3 files found — APK will use built-in offline synth sound.")
               raise SystemExit(0)
 
-          bundled = []
+          # Prefer root files over subfolders, and exact canonical filenames over aliases
+          def sort_key(pair):
+              full, fn = pair
+              slug = norm_slug(fn)
+              is_alias = 1 if (slug in appreciation_aliases and slug not in appreciation_slugs) else 0
+              return (is_alias, full.count(os.sep), fn.lower())
+
+          found.sort(key=sort_key)
+
+          typing_bundled = []
+          app_slugs_bundled = []
           seen_dest = set()
-          # Prefer root files over deeper subfolders
-          found.sort(key=lambda pair: (pair[0].count(os.sep), pair[1].lower()))
+
           for src, fn in found:
-              dest_name = canonical.get(fn.lower(), fn)
+              low = fn.lower()
+              slug = norm_slug(fn)
+              mapped_slug = appreciation_aliases.get(slug, slug)
+              if low in typing_canonical:
+                  dest_name = typing_canonical[low]
+                  is_app = False
+              elif mapped_slug in appreciation_slugs:
+                  dest_name = mapped_slug + ".mp3"
+                  is_app = True
+                  slug = mapped_slug
+              else:
+                  dest_name = fn
+                  is_app = False
+
               if dest_name in seen_dest:
                   continue
               seen_dest.add(dest_name)
               dest_path = os.path.join(www_dir, dest_name)
               shutil.copy2(src, dest_path)
-              bundled.append(f"{fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
+              if is_app:
+                  app_slugs_bundled.append(slug)
+                  typing_bundled.append(f"[APPRECIATION] {fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
+              else:
+                  typing_bundled.append(f"[TYPING/SFX]   {fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
 
-          print(f"Bundled {len(bundled)} custom MP3 sound(s):")
-          for line in bundled:
+          print(f"Bundled {len(typing_bundled)} custom MP3 file(s):")
+          for line in typing_bundled:
               print("  " + line)
 
-          # Enable eager MP3 preloading inside APK so even the very first keypress plays the real MP3
           html_path = os.path.join(www_dir, "index.html")
           if os.path.exists(html_path):
               with open(html_path, "r", encoding="utf-8") as f:
                   html = f.read()
+
+              # Enable eager typing MP3 preload inside APK
               old_line = "if (location.protocol.startsWith('http') && !window.KeyPulseNative) {"
               new_line = "if (location.protocol.startsWith('http')) {"
               if old_line in html:
                   html = html.replace(old_line, new_line, 1)
-                  with open(html_path, "w", encoding="utf-8") as f:
-                      f.write(html)
                   print("Enabled eager MP3 preloading in www/index.html")
+
+              # Inject exact list of bundled appreciation MP3s (zero 404s for missing files!)
+              manifest_js = f"window.__KP_APPRECIATION_FILES = {json.dumps(sorted(set(app_slugs_bundled)))};"
+              pat = r'window\.__KP_APPRECIATION_FILES = \[[^\]]*\];'
+              if re.search(pat, html):
+                  html = re.sub(pat, manifest_js, html, count=1)
+                  print(f"Updated appreciation manifest ({len(set(app_slugs_bundled))} files): {sorted(set(app_slugs_bundled))}")
               else:
-                  print("Eager MP3 preload already enabled or line not matched — skipped")
+                  html = html.replace(
+                      "window.__KP_APPRECIATION_FILES = window.__KP_APPRECIATION_FILES || [];",
+                      manifest_js, 1
+                  )
+                  print(f"Set appreciation manifest ({len(set(app_slugs_bundled))} files): {sorted(set(app_slugs_bundled))}")
+
+              with open(html_path, "w", encoding="utf-8") as f:
+                  f.write(html)
           PYEOF
 
       - name: Fix Kotlin stdlib duplicate class conflict
