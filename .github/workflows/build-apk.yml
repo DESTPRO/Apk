@@ -50,7 +50,7 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil || python3 -m pip install --quiet --break-system-packages pillow
           fi
           LOGO_FILE="$LOGO_FILE" python3 - <<'PYEOF'
-          import os, re
+          import os
           from PIL import Image, ImageDraw, ImageOps
 
           logo_path = os.environ["LOGO_FILE"]
@@ -59,6 +59,7 @@ jobs:
           src = ImageOps.exif_transpose(Image.open(logo_path)).convert("RGBA")
           w, h = src.size
 
+          # Trim outer fully-transparent margins if present
           alpha_bbox = src.split()[3].getbbox()
           corners = [
               src.getpixel((0, 0)),
@@ -75,6 +76,7 @@ jobs:
               fg_ratio = 0.62
               full_bleed = False
           else:
+              # Detect whether all 4 corners share roughly the same solid color
               def close_rgb(c1, c2, tol=28):
                   return all(abs(c1[i] - c2[i]) <= tol for i in range(3))
 
@@ -88,6 +90,7 @@ jobs:
                   fg_ratio = 0.66
                   full_bleed = False
               else:
+                  # Gradient or photo logo: fill edge-to-edge on legacy icon, safe scale on adaptive foreground
                   avg_r = sum(c[0] for c in corners) // 4
                   avg_g = sum(c[1] for c in corners) // 4
                   avg_b = sum(c[2] for c in corners) // 4
@@ -150,8 +153,10 @@ jobs:
               make_legacy_round(legacy_px).save(os.path.join(d, "ic_launcher_round.png"), "PNG")
               make_adaptive_fg(fg_px).save(os.path.join(d, "ic_launcher_foreground.png"), "PNG")
 
+          # Update adaptive icon background color to match logo.png seamlessly
           colors_path = os.path.join(res_dir, "values", "colors.xml")
           if os.path.exists(colors_path):
+              import re
               with open(colors_path, "r", encoding="utf-8") as f:
                   ctxt = f.read()
               ctxt = re.sub(
@@ -162,10 +167,12 @@ jobs:
               with open(colors_path, "w", encoding="utf-8") as f:
                   f.write(ctxt)
 
+          # Also generate crisp rounded splash_logo.png for app launch screen
           draw_dir = os.path.join(res_dir, "drawable")
           os.makedirs(draw_dir, exist_ok=True)
           make_legacy_square(256).save(os.path.join(draw_dir, "splash_logo.png"), "PNG")
-          with open(os.path.join(draw_dir, "launch_background.xml"), "w", encoding="utf-8") as f:
+          launch_xml = os.path.join(draw_dir, "launch_background.xml")
+          with open(launch_xml, "w", encoding="utf-8") as f:
               f.write(
                   '<?xml version="1.0" encoding="utf-8"?>\n'
                   '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
@@ -177,10 +184,11 @@ jobs:
                   '        android:gravity="center" />\n'
                   '</layer-list>\n'
               )
-          print(f"Applied custom logo from {logo_path}")
+
+          print(f"Applied custom logo from {logo_path} (size={w}x{h}, transparent={is_transparent}, full_bleed={full_bleed}, bg={bg_hex})")
           PYEOF
 
-      - name: Patch offline UI, shortcuts, Space key & appreciation audio
+      - name: Remove Sign-In, Leaderboard & Firebase + Enable Appreciation MP3 Engine
         run: |
           python3 - <<'PYEOF'
           import os, re
@@ -189,6 +197,7 @@ jobs:
           with open(html_path, "r", encoding="utf-8") as f:
               html = f.read()
 
+          # Remove any stray post-</html> comment if present
           html = re.sub(r'(\n?/\* KP_V25_FIXES_APPLIED \*/\n?)', '\n', html)
 
           if "KP_OFFLINE_NO_AUTH_LB_V1" not in html:
@@ -232,72 +241,71 @@ jobs:
               html = re.sub(r'\s*let _cloudLoaderStarted = false;', '', html)
 
           if "window.playGameAppreciation" not in html:
-              app_js = """
-          (function () {
-            window.__KP_APPRECIATION_FILES = window.__KP_APPRECIATION_FILES || [];
-            const _appBuffers = {};
-            const _appLoading = {};
-            let _activeSrc = null;
-            let _appCtx = null;
-
-            function normSlug(text) {
-              return String(text || '').toLowerCase().replace(/[!?.]+/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
-            }
-            function getAppCtx() {
-              if (window.typingGamesModule && window.typingGamesModule.audioCtx) _appCtx = window.typingGamesModule.audioCtx;
-              else if (!_appCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) _appCtx = new AC(); }
-              if (_appCtx && _appCtx.state === 'suspended') _appCtx.resume().catch(() => {});
-              return _appCtx;
-            }
-            function getAppVolume() {
-              try {
-                const p = JSON.parse(localStorage.getItem('keypulse_v6_prefs') || '{}');
-                if (p.sound === 'off') return 0;
-                if (p.sound === 'soft') return 0.55;
-              } catch (_) {}
-              if (window.typingGamesModule && !window.typingGamesModule.soundEnabled) return 0;
-              return 1.0;
-            }
-            async function loadAppBuffer(slug) {
-              if (_appBuffers[slug] || _appLoading[slug]) return _appBuffers[slug] || null;
-              if (!(window.__KP_APPRECIATION_FILES || []).includes(slug)) return null;
-              const ctx = getAppCtx();
-              if (!ctx) return null;
-              _appLoading[slug] = true;
-              try {
-                const res = await fetch(slug + '.mp3');
-                if (!res.ok) return null;
-                const buf = await ctx.decodeAudioData(await res.arrayBuffer());
-                _appBuffers[slug] = buf;
-                return buf;
-              } catch (_) { return null; } finally { _appLoading[slug] = false; }
-            }
-            ['pointerdown', 'keydown'].forEach((evt) => {
-              window.addEventListener(evt, () => (window.__KP_APPRECIATION_FILES || []).forEach(loadAppBuffer), { once: true, passive: true });
-            });
-            window.playGameAppreciation = async function (rawText) {
-              const vol = getAppVolume();
-              if (vol <= 0) return;
-              const slug = normSlug(rawText);
-              if (!slug || !(window.__KP_APPRECIATION_FILES || []).includes(slug)) return;
-              const ctx = getAppCtx();
-              if (!ctx) return;
-              const buf = _appBuffers[slug] || await loadAppBuffer(slug);
-              if (!buf) return;
-              try {
-                if (_activeSrc) { try { _activeSrc.stop(0); } catch (_) {} _activeSrc = null; }
-                const src = ctx.createBufferSource();
-                src.buffer = buf;
-                const gain = ctx.createGain();
-                gain.gain.setValueAtTime(vol, ctx.currentTime);
-                src.connect(gain); gain.connect(ctx.destination);
-                _activeSrc = src;
-                src.onended = () => { if (_activeSrc === src) _activeSrc = null; try { src.disconnect(); gain.disconnect(); } catch (_) {} };
-                src.start(0);
-              } catch (_) {}
-            };
-          })();
-          """
+              app_js = (
+                  "(function () {\n"
+                  "  window.__KP_APPRECIATION_FILES = window.__KP_APPRECIATION_FILES || [];\n"
+                  "  const _appBuffers = {};\n"
+                  "  const _appLoading = {};\n"
+                  "  let _activeSrc = null;\n"
+                  "  let _appCtx = null;\n"
+                  "  function normSlug(text) {\n"
+                  "    return String(text || '').toLowerCase().replace(/[!?.]+/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');\n"
+                  "  }\n"
+                  "  function getAppCtx() {\n"
+                  "    if (window.typingGamesModule && window.typingGamesModule.audioCtx) _appCtx = window.typingGamesModule.audioCtx;\n"
+                  "    else if (!_appCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) _appCtx = new AC(); }\n"
+                  "    if (_appCtx && _appCtx.state === 'suspended') _appCtx.resume().catch(() => {});\n"
+                  "    return _appCtx;\n"
+                  "  }\n"
+                  "  function getAppVolume() {\n"
+                  "    try {\n"
+                  "      const p = JSON.parse(localStorage.getItem('keypulse_v6_prefs') || '{}');\n"
+                  "      if (p.sound === 'off') return 0;\n"
+                  "      if (p.sound === 'soft') return 0.55;\n"
+                  "    } catch (_) {}\n"
+                  "    if (window.typingGamesModule && !window.typingGamesModule.soundEnabled) return 0;\n"
+                  "    return 1.0;\n"
+                  "  }\n"
+                  "  async function loadAppBuffer(slug) {\n"
+                  "    if (_appBuffers[slug] || _appLoading[slug]) return _appBuffers[slug] || null;\n"
+                  "    if (!(window.__KP_APPRECIATION_FILES || []).includes(slug)) return null;\n"
+                  "    const ctx = getAppCtx();\n"
+                  "    if (!ctx) return null;\n"
+                  "    _appLoading[slug] = true;\n"
+                  "    try {\n"
+                  "      const res = await fetch(slug + '.mp3');\n"
+                  "      if (!res.ok) return null;\n"
+                  "      const buf = await ctx.decodeAudioData(await res.arrayBuffer());\n"
+                  "      _appBuffers[slug] = buf;\n"
+                  "      return buf;\n"
+                  "    } catch (_) { return null; } finally { _appLoading[slug] = false; }\n"
+                  "  }\n"
+                  "  ['pointerdown', 'keydown'].forEach((evt) => {\n"
+                  "    window.addEventListener(evt, () => (window.__KP_APPRECIATION_FILES || []).forEach(loadAppBuffer), { once: true, passive: true });\n"
+                  "  });\n"
+                  "  window.playGameAppreciation = async function (rawText) {\n"
+                  "    const vol = getAppVolume();\n"
+                  "    if (vol <= 0) return;\n"
+                  "    const slug = normSlug(rawText);\n"
+                  "    if (!slug || !(window.__KP_APPRECIATION_FILES || []).includes(slug)) return;\n"
+                  "    const ctx = getAppCtx();\n"
+                  "    if (!ctx) return;\n"
+                  "    const buf = _appBuffers[slug] || await loadAppBuffer(slug);\n"
+                  "    if (!buf) return;\n"
+                  "    try {\n"
+                  "      if (_activeSrc) { try { _activeSrc.stop(0); } catch (_) {} _activeSrc = null; }\n"
+                  "      const src = ctx.createBufferSource();\n"
+                  "      src.buffer = buf;\n"
+                  "      const gain = ctx.createGain();\n"
+                  "      gain.gain.setValueAtTime(vol, ctx.currentTime);\n"
+                  "      src.connect(gain); gain.connect(ctx.destination);\n"
+                  "      _activeSrc = src;\n"
+                  "      src.onended = () => { if (_activeSrc === src) _activeSrc = null; try { src.disconnect(); gain.disconnect(); } catch (_) {} };\n"
+                  "      src.start(0);\n"
+                  "    } catch (_) {}\n"
+                  "  };\n"
+                  "})();\n"
+              )
               html = html.replace('</body>', f'<script>{app_js}</script>\n</body>', 1)
 
           html = html.replace('                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    this.greetings.push({', '                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    if (window.playGameAppreciation) window.playGameAppreciation(text);\n                    this.greetings.push({')
@@ -312,53 +320,75 @@ jobs:
               html = html.replace("    detonateNuke(x, y) {\n        this.audio.nuke();", "    detonateNuke(x, y) {\n        this.audio.nuke();\n        const _nukeVoice = (window.__KP_APPRECIATION_FILES || []).includes('nuke');\n        if (_nukeVoice && window.playGameAppreciation) window.playGameAppreciation(\"NUKE!\");", 1)
               html = html.replace("this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills);", "this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills, _nukeVoice);", 1)
 
-          if "KP_V28_ALT_R_APPLIED" not in html:
-              html = html.replace(".arcade-xp-strip { grid-template-columns: 1fr; gap: 9px; }", ".arcade-xp-strip { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }\n  .arcade-xp-strip .xp-bar-wrap { grid-column: 1 / -1; }\n  .arcade-rank-badge { min-width: 0; }\n  .rank-meta { min-width: 0; }\n  .rank-meta strong, .rank-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }", 1)
-              html = html.replace("        if(e.key === ' ') {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }", "        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }", 1)
-              html = html.replace("        // 1. Space Bar (Grenade)\n        if(e.code === 'Space') { \n            e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }", "        // 1. Space Bar (Grenade)\n        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) { \n            if (e.preventDefault) e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }", 1)
+          if "KP_V29_CLEAN_APPLIED" not in html:
+              html = html.replace(
+                  ".arcade-xp-strip { grid-template-columns: 1fr; gap: 9px; }",
+                  ".arcade-xp-strip { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }\n  .arcade-xp-strip .xp-bar-wrap { grid-column: 1 / -1; }\n  .arcade-rank-badge { min-width: 0; }\n  .rank-meta { min-width: 0; }\n  .rank-meta strong, .rank-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
+                  1
+              )
+              html = html.replace(
+                  "        if(e.key === ' ') {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }",
+                  "        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }",
+                  1
+              )
+              html = html.replace(
+                  "                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    if(char !== ' ') {\n                        // Keyboard input ko direct bhej raha hai\n                        this.handleKeyDown({ key: char, preventDefault: () => {} });\n                    }\n                }",
+                  "                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    this.handleKeyDown({ key: char, code: char === ' ' ? 'Space' : undefined, preventDefault: () => {} });\n                }",
+                  1
+              )
+              html = html.replace(
+                  "        // 1. Space Bar (Grenade)\n        if(e.code === 'Space') { \n            e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }",
+                  "        // 1. Space Bar (Grenade)\n        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) { \n            if (e.preventDefault) e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }",
+                  1
+              )
+              html = html.replace(
+                  "                if(val.length > 0) {\n                    let char = val.slice(-1);\n                    if(/[A-Z]/.test(char)) {\n                        this.handleInput(char);\n                    }\n                }",
+                  "                if(val.length > 0) {\n                    let rawCh = val.slice(-1);\n                    if(rawCh === ' ') { this.handleSpace(); } else { let char = rawCh.toUpperCase(); if(/[A-Z]/.test(char)) this.handleInput(char); }\n                }",
+                  1
+              )
 
               html = html.replace('<button id="playAgainBtn" class="dest-btn-primary">PLAY AGAIN [R]</button>', '<button id="playAgainBtn" class="dest-btn-primary">PLAY AGAIN [ALT+R]</button>', 1)
               html = html.replace('<span>Replay After Game Over</span><span class="sc-keys"><span class="kbd">R</span> or <span class="kbd">Shift</span>+<span class="kbd">Enter</span></span>', '<span>Replay After Game Over</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">R</span> or <span class="kbd">Shift</span>+<span class="kbd">Enter</span></span>', 1)
 
-              gh_kd_old = """    document.addEventListener('keydown', (e) => {
-      if (!this.isArenaOpen) return;
-      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();
-      const modal = document.getElementById('gameResultModal');
-      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';
-      if (isResultOpen) {
-        if ((e.key === 'r' || e.key === 'R') || (e.key === 'Enter' && e.shiftKey)) {
-          e.preventDefault();
-          this.replayCurrent();
-        } else if (e.key === 'Enter' || e.key === 'Escape') {
-          e.preventDefault();
-          this.exitToDashboard();
-        }
-      }
-    });"""
-              gh_kd_new = """    const handleArenaResultKey = (e) => {
-      if (!this.isArenaOpen) return;
-      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();
-      const modal = document.getElementById('gameResultModal');
-      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';
-      if (!isResultOpen) return;
-      const k = (e.key || '').toLowerCase();
-      const isAltR = e.altKey && !e.ctrlKey && !e.metaKey && (k === 'r' || e.code === 'KeyR' || e.keyCode === 82);
-      const isShiftEnter = (e.key === 'Enter' || e.code === 'Enter') && e.shiftKey;
-      if (isAltR || isShiftEnter) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        const hi = document.getElementById('hiddenGameInput');
-        if (hi) { hi.value = ''; hi.blur(); }
-        this.replayCurrent();
-      } else if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'Escape' || e.code === 'Escape')) {
-        e.preventDefault();
-        e.stopImmediatePropagation();
-        const hi = document.getElementById('hiddenGameInput');
-        if (hi) { hi.value = ''; hi.blur(); }
-        this.exitToDashboard();
-      }
-    };
-    document.addEventListener('keydown', handleArenaResultKey, true);"""
+              gh_kd_old = (
+                  "    document.addEventListener('keydown', (e) => {\n"
+                  "      if (!this.isArenaOpen) return;\n"
+                  "      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();\n"
+                  "      const modal = document.getElementById('gameResultModal');\n"
+                  "      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';\n"
+                  "      if (isResultOpen) {\n"
+                  "        if ((e.key === 'r' || e.key === 'R') || (e.key === 'Enter' && e.shiftKey)) {\n"
+                  "          e.preventDefault();\n"
+                  "          this.replayCurrent();\n"
+                  "        } else if (e.key === 'Enter' || e.key === 'Escape') {\n"
+                  "          e.preventDefault();\n"
+                  "          this.exitToDashboard();\n"
+                  "        }\n"
+                  "      }\n"
+                  "    });"
+              )
+              gh_kd_new = (
+                  "    const handleArenaResultKey = (e) => {\n"
+                  "      if (!this.isArenaOpen) return;\n"
+                  "      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();\n"
+                  "      const modal = document.getElementById('gameResultModal');\n"
+                  "      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';\n"
+                  "      if (!isResultOpen) return;\n"
+                  "      const k = (e.key || '').toLowerCase();\n"
+                  "      const isAltR = e.altKey && !e.ctrlKey && !e.metaKey && (k === 'r' || e.code === 'KeyR' || e.keyCode === 82);\n"
+                  "      const isShiftEnter = (e.key === 'Enter' || e.code === 'Enter') && e.shiftKey;\n"
+                  "      if (isAltR || isShiftEnter) {\n"
+                  "        e.preventDefault(); e.stopImmediatePropagation();\n"
+                  "        const hi = document.getElementById('hiddenGameInput'); if (hi) { hi.value = ''; hi.blur(); }\n"
+                  "        this.replayCurrent();\n"
+                  "      } else if (!e.altKey && !e.ctrlKey && !e.metaKey && (e.key === 'Escape' || e.code === 'Escape')) {\n"
+                  "        e.preventDefault(); e.stopImmediatePropagation();\n"
+                  "        const hi = document.getElementById('hiddenGameInput'); if (hi) { hi.value = ''; hi.blur(); }\n"
+                  "        this.exitToDashboard();\n"
+                  "      }\n"
+                  "    };\n"
+                  "    document.addEventListener('keydown', handleArenaResultKey, true);"
+              )
               assert html.count(gh_kd_old) == 1, f"gh_kd_old count={html.count(gh_kd_old)}"
               html = html.replace(gh_kd_old, gh_kd_new, 1)
 
@@ -379,17 +409,18 @@ jobs:
                   "      return;\n"
                   "    }"
               )
+              assert html.count(exact_target) == 1, f"exact_target count={html.count(exact_target)}"
               html = html.replace(exact_target, exact_repl, 1)
 
               html = html.replace("    if (performance.now() - state.lastPhysicalKeyTs < 38) { syncHiddenInput(); return; }", "    if (performance.now() - state.lastPhysicalKeyTs < 90) { syncHiddenInput(); return; }", 1)
               html = html.replace("    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const k = (e.key || '').toLowerCase();", "    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const codeMap = { KeyR:'r', KeyW:'w', KeyG:'g', Digit1:'1', Digit2:'2', Digit3:'3', Digit4:'4', Numpad1:'1', Numpad2:'2', Numpad3:'3', Numpad4:'4', KeyL:'l', KeyS:'s', KeyK:'k', KeyH:'h', KeyF:'f', KeyZ:'z', Comma:',', Slash:'/' };\n      const k = (codeMap[e.code] || (e.key && e.key.length === 1 ? e.key : '') || '').toLowerCase();", 1)
               html = html.replace("      if (e.key >= '1' && e.key <= '5' && !e.ctrlKey && !e.metaKey) {\n        e.preventDefault();\n        const gKey = gameKeys[parseInt(e.key, 10) - 1];", "      const hubDigitMatch = (e.key >= '1' && e.key <= '5') ? parseInt(e.key, 10) : ((/^Digit[1-5]$/.test(e.code || '') || /^Numpad[1-5]$/.test(e.code || '')) ? parseInt(e.code.slice(-1), 10) : 0);\n      if (hubDigitMatch >= 1 && hubDigitMatch <= 5 && !e.ctrlKey && !e.metaKey) {\n        e.preventDefault();\n        const gKey = gameKeys[hubDigitMatch - 1];", 1)
 
-              html = html.replace('</body>', '<script>/* KP_V28_ALT_R_APPLIED */</script>\n</body>', 1)
+              html = html.replace('</body>', '<script>/* KP_V29_CLEAN_APPLIED */</script>\n</body>', 1)
 
           with open(html_path, "w", encoding="utf-8") as f:
               f.write(html)
-          print("Patched index.html with Alt+R replay shortcut cleanly!")
+          print("Patched index.html cleanly!")
           PYEOF
 
       - name: Bundle custom typing & appreciation MP3 sounds into APK
@@ -399,9 +430,40 @@ jobs:
 
           www_dir = "app/src/main/assets/www"
           os.makedirs(www_dir, exist_ok=True)
-          typing_canonical = {"typing.mp3":"typing.mp3","error.mp3":"Error.mp3","enter.mp3":"Enter.mp3","shift.mp3":"Shift.mp3","space.mp3":"Space.mp3","backspace.mp3":"Backspace.mp3"}
-          appreciation_slugs = {"good","awesome","unstoppable","dominating","rampage","godlike","nice","electric","shocking","overload","drift","turbo","burnout","untouchable","supersonic","sharp","sliced","assassin","shinobi","master","grandmaster","super_strike","wave_up","max_hp_restored","nuke"}
-          appreciation_aliases = {"wave":"wave_up","waveup":"wave_up","next_wave":"wave_up","max_hp":"max_hp_restored","maxhp":"max_hp_restored","hp_restored":"max_hp_restored","heal":"max_hp_restored","full_hp":"max_hp_restored","nuke_grenade":"nuke","grenade":"nuke"}
+
+          # Typing sound canonical names (match index.html MP3_CANDIDATES)
+          typing_canonical = {
+              "typing.mp3": "typing.mp3",
+              "error.mp3": "Error.mp3",
+              "enter.mp3": "Enter.mp3",
+              "shift.mp3": "Shift.mp3",
+              "space.mp3": "Space.mp3",
+              "backspace.mp3": "Backspace.mp3",
+          }
+
+          # All 25 unique appreciation voice/SFX slugs (Space Typer, Word Rush, Typing Racer, Keyboard Ninja, Typing Survivor)
+          appreciation_slugs = {
+              "good", "awesome", "unstoppable", "dominating", "rampage", "godlike",
+              "nice", "electric", "shocking", "overload",
+              "drift", "turbo", "burnout", "untouchable", "supersonic",
+              "sharp", "sliced", "assassin", "shinobi", "master", "grandmaster",
+              "super_strike",
+              "wave_up", "max_hp_restored", "nuke",
+          }
+
+          # Helpful filename aliases for Typing Survivor sounds
+          appreciation_aliases = {
+              "wave": "wave_up",
+              "waveup": "wave_up",
+              "next_wave": "wave_up",
+              "max_hp": "max_hp_restored",
+              "maxhp": "max_hp_restored",
+              "hp_restored": "max_hp_restored",
+              "heal": "max_hp_restored",
+              "full_hp": "max_hp_restored",
+              "nuke_grenade": "nuke",
+              "grenade": "nuke",
+          }
 
           def norm_slug(filename):
               stem = os.path.splitext(filename)[0]
@@ -410,7 +472,8 @@ jobs:
           skip_dirs = {".git", "_kp_unpack", "app"}
           found = []
           for root, dirs, files in os.walk("."):
-              if set(os.path.normpath(root).split(os.sep)) & skip_dirs:
+              rel_parts = set(os.path.normpath(root).split(os.sep))
+              if rel_parts & skip_dirs:
                   dirs[:] = []
                   continue
               if os.path.normpath(root).count(os.sep) >= 3:
@@ -422,37 +485,79 @@ jobs:
                           found.append((full, fn))
 
           if not found:
-              print("No custom MP3 files found.")
+              print("No custom MP3 files found — APK will use built-in offline synth sound.")
               raise SystemExit(0)
 
-          found.sort(key=lambda p: (1 if (norm_slug(p[1]) in appreciation_aliases and norm_slug(p[1]) not in appreciation_slugs) else 0, p[0].count(os.sep), p[1].lower()))
-          app_slugs_bundled, seen_dest = [], set()
-          for src, fn in found:
+          # Prefer root files over subfolders, and exact canonical filenames over aliases
+          def sort_key(pair):
+              full, fn = pair
               slug = norm_slug(fn)
-              mapped = appreciation_aliases.get(slug, slug)
-              if fn.lower() in typing_canonical:
-                  dest_name, is_app = typing_canonical[fn.lower()], False
-              elif mapped in appreciation_slugs:
-                  dest_name, is_app, slug = mapped + ".mp3", True, mapped
+              is_alias = 1 if (slug in appreciation_aliases and slug not in appreciation_slugs) else 0
+              return (is_alias, full.count(os.sep), fn.lower())
+
+          found.sort(key=sort_key)
+
+          typing_bundled = []
+          app_slugs_bundled = []
+          seen_dest = set()
+
+          for src, fn in found:
+              low = fn.lower()
+              slug = norm_slug(fn)
+              mapped_slug = appreciation_aliases.get(slug, slug)
+              if low in typing_canonical:
+                  dest_name = typing_canonical[low]
+                  is_app = False
+              elif mapped_slug in appreciation_slugs:
+                  dest_name = mapped_slug + ".mp3"
+                  is_app = True
+                  slug = mapped_slug
               else:
-                  dest_name, is_app = fn, False
+                  dest_name = fn
+                  is_app = False
+
               if dest_name in seen_dest:
                   continue
               seen_dest.add(dest_name)
-              shutil.copy2(src, os.path.join(www_dir, dest_name))
+              dest_path = os.path.join(www_dir, dest_name)
+              shutil.copy2(src, dest_path)
               if is_app:
                   app_slugs_bundled.append(slug)
+                  typing_bundled.append(f"[APPRECIATION] {fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
+              else:
+                  typing_bundled.append(f"[TYPING/SFX]   {fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
+
+          print(f"Bundled {len(typing_bundled)} custom MP3 file(s):")
+          for line in typing_bundled:
+              print("  " + line)
 
           html_path = os.path.join(www_dir, "index.html")
           if os.path.exists(html_path):
               with open(html_path, "r", encoding="utf-8") as f:
                   html = f.read()
-              html = html.replace("if (location.protocol.startsWith('http') && !window.KeyPulseNative) {", "if (location.protocol.startsWith('http')) {", 1)
+
+              # Enable eager typing MP3 preload inside APK
+              old_line = "if (location.protocol.startsWith('http') && !window.KeyPulseNative) {"
+              new_line = "if (location.protocol.startsWith('http')) {"
+              if old_line in html:
+                  html = html.replace(old_line, new_line, 1)
+                  print("Enabled eager MP3 preloading in www/index.html")
+
+              # Inject exact list of bundled appreciation MP3s (zero 404s for missing files!)
               manifest_js = f"window.__KP_APPRECIATION_FILES = {json.dumps(sorted(set(app_slugs_bundled)))};"
-              html = re.sub(r'window\.__KP_APPRECIATION_FILES = \[[^\]]*\];', manifest_js, html, count=1)
+              pat = r'window\.__KP_APPRECIATION_FILES = \[[^\]]*\];'
+              if re.search(pat, html):
+                  html = re.sub(pat, manifest_js, html, count=1)
+                  print(f"Updated appreciation manifest ({len(set(app_slugs_bundled))} files): {sorted(set(app_slugs_bundled))}")
+              else:
+                  html = html.replace(
+                      "window.__KP_APPRECIATION_FILES = window.__KP_APPRECIATION_FILES || [];",
+                      manifest_js, 1
+                  )
+                  print(f"Set appreciation manifest ({len(set(app_slugs_bundled))} files): {sorted(set(app_slugs_bundled))}")
+
               with open(html_path, "w", encoding="utf-8") as f:
                   f.write(html)
-          print("Bundled MP3s:", sorted(seen_dest))
           PYEOF
 
       - name: Fix Kotlin stdlib duplicate class conflict
@@ -462,10 +567,27 @@ jobs:
           with open(p, "r", encoding="utf-8") as f:
               txt = f.read()
           if "kotlin-bom:1.8.22" not in txt:
-              patch = "dependencies {\n    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')\n    constraints {\n        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22') { because('kotlin-stdlib-jdk7 is now a part of kotlin-stdlib') }\n        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22') { because('kotlin-stdlib-jdk8 is now a part of kotlin-stdlib') }\n    }\n"
-              txt = txt.replace("dependencies {", patch, 1)
-              with open(p, "w", encoding="utf-8") as f:
-                  f.write(txt)
+              patch = (
+                  "dependencies {\n"
+                  "    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')\n"
+                  "    constraints {\n"
+                  "        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22') {\n"
+                  "            because('kotlin-stdlib-jdk7 is now a part of kotlin-stdlib')\n"
+                  "        }\n"
+                  "        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22') {\n"
+                  "            because('kotlin-stdlib-jdk8 is now a part of kotlin-stdlib')\n"
+                  "        }\n"
+                  "    }\n"
+              )
+              if "dependencies {" in txt:
+                  txt = txt.replace("dependencies {", patch, 1)
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("Patched app/build.gradle with kotlin-bom:1.8.22")
+              else:
+                  raise SystemExit("ERROR: dependencies block not found in app/build.gradle")
+          else:
+              print("kotlin-bom:1.8.22 already present — skipping patch")
           PYEOF
 
       - name: Set up JDK 17
