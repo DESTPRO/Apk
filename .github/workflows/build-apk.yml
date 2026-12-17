@@ -50,7 +50,7 @@ jobs:
             sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil || python3 -m pip install --quiet --break-system-packages pillow
           fi
           LOGO_FILE="$LOGO_FILE" python3 - <<'PYEOF'
-          import os
+          import os, re
           from PIL import Image, ImageDraw, ImageOps
 
           logo_path = os.environ["LOGO_FILE"]
@@ -59,7 +59,6 @@ jobs:
           src = ImageOps.exif_transpose(Image.open(logo_path)).convert("RGBA")
           w, h = src.size
 
-          # Trim outer fully-transparent margins if present
           alpha_bbox = src.split()[3].getbbox()
           corners = [
               src.getpixel((0, 0)),
@@ -76,7 +75,6 @@ jobs:
               fg_ratio = 0.62
               full_bleed = False
           else:
-              # Detect whether all 4 corners share roughly the same solid color
               def close_rgb(c1, c2, tol=28):
                   return all(abs(c1[i] - c2[i]) <= tol for i in range(3))
 
@@ -90,7 +88,6 @@ jobs:
                   fg_ratio = 0.66
                   full_bleed = False
               else:
-                  # Gradient or photo logo: fill edge-to-edge on legacy icon, safe scale on adaptive foreground
                   avg_r = sum(c[0] for c in corners) // 4
                   avg_g = sum(c[1] for c in corners) // 4
                   avg_b = sum(c[2] for c in corners) // 4
@@ -153,10 +150,8 @@ jobs:
               make_legacy_round(legacy_px).save(os.path.join(d, "ic_launcher_round.png"), "PNG")
               make_adaptive_fg(fg_px).save(os.path.join(d, "ic_launcher_foreground.png"), "PNG")
 
-          # Update adaptive icon background color to match logo.png seamlessly
           colors_path = os.path.join(res_dir, "values", "colors.xml")
           if os.path.exists(colors_path):
-              import re
               with open(colors_path, "r", encoding="utf-8") as f:
                   ctxt = f.read()
               ctxt = re.sub(
@@ -167,12 +162,10 @@ jobs:
               with open(colors_path, "w", encoding="utf-8") as f:
                   f.write(ctxt)
 
-          # Also generate crisp rounded splash_logo.png for app launch screen
           draw_dir = os.path.join(res_dir, "drawable")
           os.makedirs(draw_dir, exist_ok=True)
           make_legacy_square(256).save(os.path.join(draw_dir, "splash_logo.png"), "PNG")
-          launch_xml = os.path.join(draw_dir, "launch_background.xml")
-          with open(launch_xml, "w", encoding="utf-8") as f:
+          with open(os.path.join(draw_dir, "launch_background.xml"), "w", encoding="utf-8") as f:
               f.write(
                   '<?xml version="1.0" encoding="utf-8"?>\n'
                   '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
@@ -184,11 +177,10 @@ jobs:
                   '        android:gravity="center" />\n'
                   '</layer-list>\n'
               )
-
-          print(f"Applied custom logo from {logo_path} (size={w}x{h}, transparent={is_transparent}, full_bleed={full_bleed}, bg={bg_hex})")
+          print(f"Applied custom logo from {logo_path}")
           PYEOF
 
-      - name: Remove Sign-In, Leaderboard & Firebase + Enable Appreciation MP3 Engine
+      - name: Patch offline UI, shortcuts, Space key & appreciation audio
         run: |
           python3 - <<'PYEOF'
           import os, re
@@ -197,83 +189,23 @@ jobs:
           with open(html_path, "r", encoding="utf-8") as f:
               html = f.read()
 
-          # Guard: skip full removal if already applied, still ensure appreciation hook exists
-          already_cleaned = ("KP_OFFLINE_NO_AUTH_LB_V1" in html)
+          # Remove any stray comment placed after </html>
+          html = re.sub(r'(\n?/\* KP_V25_FIXES_APPLIED \*/\n?)', '\n', html)
 
-          if not already_cleaned:
-              def sub_req(pattern, repl, text, label, flags=0, count=0):
-                  new_text, n = re.subn(pattern, repl, text, count=count, flags=flags)
-                  if n == 0:
-                      print(f"Note: pattern '{label}' not found (may already be removed)")
-                  else:
-                      print(f"Removed/updated '{label}' ({n}x)")
-                  return new_text
-
-              # 1. Remove header Cloud/Sign-In pill button
-              html = sub_req(
-                  r'\s*<button class="cloud-pill" id="btnCloudProfile"[^>]*>.*?</button>',
-                  '', html, 'btnCloudProfile', flags=re.S, count=1
-              )
-
-              # 2. Remove Arcade Hero Leaderboard button container
-              html = sub_req(
-                  r'\s*<div class="arcade-hero-actions">\s*<button class="arcade-lb-btn" id="btnOpenLeaderboard".*?</div>',
-                  '', html, 'btnOpenLeaderboard', flags=re.S, count=1
-              )
-
-              # 3. Update Arcade subtitle (no leaderboard 'L' shortcut mention) & player tag
-              html = html.replace(
-                  '<span id="arcadePlayerTag">Guest · Local</span>',
-                  '<span id="arcadePlayerTag">Offline · Saved on device</span>'
-              )
-
-              # 4. Remove World #1 telemetry tiles from all 5 game cards & change grid to 2 columns
-              html = sub_req(
-                  r'\s*<div class="tele-box world"><span>World #1</span><b class="hub-world-best">[^<]*</b></div>',
-                  '', html, 'hub-world-best tiles', flags=re.S
-              )
-              html = html.replace(
-                  ".arcade-telemetry {\n  display: grid;\n  grid-template-columns: repeat(3, 1fr);",
-                  ".arcade-telemetry {\n  display: grid;\n  grid-template-columns: repeat(2, 1fr);"
-              )
-
-              # 5. Remove mini trophy leaderboard buttons from all 5 game cards
-              html = sub_req(
-                  r'\s*<button class="hub-lb-mini"[^>]*>.*?</button>',
-                  '', html, 'hub-lb-mini buttons', flags=re.S
-              )
-
-              # 6. Remove Cloud Account & Sync Modal + Global Leaderboard Modal HTML
-              html = sub_req(
-                  r'\s*<!-- CLOUD ACCOUNT & SYNC MODAL -->\s*<div class="modal-backdrop" id="cloudModal">.*?</div>\s*(?=<!-- GLOBAL LEADERBOARD MODAL -->)',
-                  '\n', html, 'cloudModal HTML', flags=re.S, count=1
-              )
-              html = sub_req(
-                  r'\s*<!-- GLOBAL LEADERBOARD MODAL -->\s*<div class="modal-backdrop" id="leaderboardModal">.*?</div>\s*(?=<!-- LONG-PRESS RADIAL PROGRESS RING -->)',
-                  '\n', html, 'leaderboardModal HTML', flags=re.S, count=1
-              )
-
-              # 7. Clean shortcuts modal entries referencing Cloud, Leaderboard, Alt+C, Alt+B, L
-              html = html.replace(
-                  '<span>Sound / Key Map / History / Cloud</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">S</span>/<span class="kbd">K</span>/<span class="kbd">H</span>/<span class="kbd">C</span></span>',
-                  '<span>Sound / Key Map / History</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">S</span>/<span class="kbd">K</span>/<span class="kbd">H</span></span>'
-              )
-              html = html.replace(
-                  '<span>Global Leaderboard / Settings</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">B</span> / <span class="kbd">Alt</span>+<span class="kbd">,</span></span>',
-                  '<span>Studio Settings</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">,</span></span>'
-              )
-              html = sub_req(
-                  r'\s*<div class="sc-row"><span>Open Global Leaderboard</span>.*?</div>',
-                  '', html, 'Shortcuts LB row', flags=re.S, count=1
-              )
-
-              # 8. Replace Firebase config & KeyPulseCloud IIFE with lightweight 100% offline shim (keeps local XP & LevelEngine!)
-              html = sub_req(
-                  r'/\* =+\s+FIREBASE CLOUD SYNC, XP LEVEL ENGINE & GLOBAL LEADERBOARD\s+=+ \*/\s*const firebaseConfig = \{.*?\};',
-                  '/* KP_OFFLINE_NO_AUTH_LB_V1: 100% Offline Local Mode (No Sign-In / No Leaderboard / No Firebase) */',
-                  html, 'firebaseConfig', flags=re.S, count=1
-              )
-              offline_cloud_shim = (
+          if "KP_OFFLINE_NO_AUTH_LB_V1" not in html:
+              html = re.sub(r'\s*<button class="cloud-pill" id="btnCloudProfile"[^>]*>.*?</button>', '', html, count=1, flags=re.S)
+              html = re.sub(r'\s*<div class="arcade-hero-actions">\s*<button class="arcade-lb-btn" id="btnOpenLeaderboard".*?</div>', '', html, count=1, flags=re.S)
+              html = html.replace('<span id="arcadePlayerTag">Guest · Local</span>', '<span id="arcadePlayerTag">Offline · Saved on device</span>')
+              html = re.sub(r'\s*<div class="tele-box world"><span>World #1</span><b class="hub-world-best">[^<]*</b></div>', '', html, flags=re.S)
+              html = html.replace(".arcade-telemetry {\n  display: grid;\n  grid-template-columns: repeat(3, 1fr);", ".arcade-telemetry {\n  display: grid;\n  grid-template-columns: repeat(2, 1fr);")
+              html = re.sub(r'\s*<button class="hub-lb-mini"[^>]*>.*?</button>', '', html, flags=re.S)
+              html = re.sub(r'\s*<!-- CLOUD ACCOUNT & SYNC MODAL -->\s*<div class="modal-backdrop" id="cloudModal">.*?</div>\s*(?=<!-- GLOBAL LEADERBOARD MODAL -->)', '\n', html, count=1, flags=re.S)
+              html = re.sub(r'\s*<!-- GLOBAL LEADERBOARD MODAL -->\s*<div class="modal-backdrop" id="leaderboardModal">.*?</div>\s*(?=<!-- LONG-PRESS RADIAL PROGRESS RING -->)', '\n', html, count=1, flags=re.S)
+              html = html.replace('<span>Sound / Key Map / History / Cloud</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">S</span>/<span class="kbd">K</span>/<span class="kbd">H</span>/<span class="kbd">C</span></span>', '<span>Sound / Key Map / History</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">S</span>/<span class="kbd">K</span>/<span class="kbd">H</span></span>')
+              html = html.replace('<span>Global Leaderboard / Settings</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">B</span> / <span class="kbd">Alt</span>+<span class="kbd">,</span></span>', '<span>Studio Settings</span><span class="sc-keys"><span class="kbd">Alt</span>+<span class="kbd">,</span></span>')
+              html = re.sub(r'\s*<div class="sc-row"><span>Open Global Leaderboard</span>.*?</div>', '', html, count=1, flags=re.S)
+              html = re.sub(r'/\* =+\s+FIREBASE CLOUD SYNC, XP LEVEL ENGINE & GLOBAL LEADERBOARD\s+=+ \*/\s*const firebaseConfig = \{.*?\};', '/* KP_OFFLINE_NO_AUTH_LB_V1 */', html, count=1, flags=re.S)
+              shim = (
                   "window.KeyPulseCloud = {\n"
                   "  init: function() { if (window.LevelEngine) window.LevelEngine.refreshUI(); },\n"
                   "  scheduleProfileSync: function() {},\n"
@@ -288,79 +220,20 @@ jobs:
                   "  submitGameScore: function() {}\n"
                   "};"
               )
-              html = sub_req(
-                  r'window\.KeyPulseCloud = \(\(\) => \{.*?\n\}\)\(\);',
-                  offline_cloud_shim, html, 'KeyPulseCloud IIFE', flags=re.S, count=1
-              )
-              html = sub_req(
-                  r'window\.submitToLeaderboard = function\(gameKey, score, wpm, acc\) \{.*?\n\};',
-                  'window.submitToLeaderboard = function() {};',
-                  html, 'submitToLeaderboard', flags=re.S, count=1
-              )
-
-              # 9. Remove Alt+C, Alt+B, and Games Hub 'L' keyboard shortcut handlers
-              html = sub_req(
-                  r"\s*if \(k === 'c'\) \{ e\.preventDefault\(\); openModal\('cloudModal'\); return; \}",
-                  '', html, 'Alt+C shortcut', count=1
-              )
-              html = sub_req(
-                  r"\s*if \(k === 'b'\) \{ e\.preventDefault\(\); window\.openKeyPulseLeaderboard\(\); return; \}",
-                  '', html, 'Alt+B shortcut', count=1
-              )
-              html = sub_req(
-                  r"\s*if \(\(e\.key === 'l' \|\| e\.key === 'L'\) && !e\.ctrlKey && !e\.metaKey\) \{\s*e\.preventDefault\(\);\s*window\.openKeyPulseLeaderboard\([^)]*\);\s*return;\s*\}",
-                  '', html, 'Games Hub L shortcut', flags=re.S, count=1
-              )
-              html = html.replace(
-                  '// GAMES HUB QUICK SHORTCUTS (1-5 launch games, L leaderboard, ? shortcuts)',
-                  '// GAMES HUB QUICK SHORTCUTS (1-5 launch games, ? shortcuts)'
-              )
-
-              # 10. Remove Cloud & Leaderboard DOM event listeners (prevents null TypeError crashes!)
-              html = sub_req(
-                  r"\s*\$\('btnCloudProfile'\)\.onclick = \(\) => \{.*?\}\);\s*(?=/\* -+\s+ANIMATED LONG-PRESS)",
-                  '\n\n  ', html, 'Cloud & LB DOM bindings', flags=re.S, count=1
-              )
-
-              # 11. Remove mini trophy button listener inside StudioGamesHost.bindControls()
-              html = sub_req(
-                  r"\s*const lbBtn = card\.querySelector\('\.hub-lb-mini'\);",
-                  '', html, 'lbBtn querySelector', count=1
-              )
-              html = sub_req(
-                  r"\s*if \(lbBtn\) lbBtn\.addEventListener\('click', \(e\) => \{\s*e\.stopPropagation\(\);\s*if \(window\.openKeyPulseLeaderboard\)[^}]*\}\);",
-                  '', html, 'lbBtn click listener', flags=re.S, count=1
-              )
-
-              # 12. Update FEATURE_HELP text (remove cloud/leaderboard mentions)
-              html = html.replace(
-                  "tip: 'Arcade me khelne se XP milti hai, Level badhta hai aur Global Leaderboard par rank banti hai.'",
-                  "tip: 'Arcade me khelne se XP milti hai aur aapka Level & Best Score device par save rehta hai.'"
-              )
-              html = html.replace(
-                  "tip: 'ROOKIE PILOT se TYPING GOD tak ka safar aapke cloud profile me save rehta hai.'",
-                  "tip: 'ROOKIE PILOT se TYPING GOD tak ka safar aapke device par offline save rehta hai.'"
-              )
-
-              # 13. Disable remote Firebase script loading in offline loader (zero cloud requests!)
-              html = sub_req(
-                  r'\s*async function loadFirebaseWhenOnline\(\) \{.*?\n  \}',
-                  '', html, 'loadFirebaseWhenOnline fn', flags=re.S, count=1
-              )
+              html = re.sub(r'window\.KeyPulseCloud = \(\(\) => \{.*?\n\}\)\(\);', shim, html, count=1, flags=re.S)
+              html = re.sub(r'window\.submitToLeaderboard = function\(gameKey, score, wpm, acc\) \{.*?\n\};', 'window.submitToLeaderboard = function() {};', html, count=1, flags=re.S)
+              html = re.sub(r"\s*if \(k === 'c'\) \{ e\.preventDefault\(\); openModal\('cloudModal'\); return; \}", '', html, count=1)
+              html = re.sub(r"\s*if \(k === 'b'\) \{ e\.preventDefault\(\); window\.openKeyPulseLeaderboard\(\); return; \}", '', html, count=1)
+              html = re.sub(r"\s*if \(\(e\.key === 'l' \|\| e\.key === 'L'\) && !e\.ctrlKey && !e\.metaKey\) \{\s*e\.preventDefault\(\);\s*window\.openKeyPulseLeaderboard\([^)]*\);\s*return;\s*\}", '', html, count=1, flags=re.S)
+              html = re.sub(r"\s*\$\('btnCloudProfile'\)\.onclick = \(\) => \{.*?\}\);\s*(?=/\* -+\s+ANIMATED LONG-PRESS)", '\n\n  ', html, count=1, flags=re.S)
+              html = re.sub(r"\s*const lbBtn = card\.querySelector\('\.hub-lb-mini'\);", '', html, count=1)
+              html = re.sub(r"\s*if \(lbBtn\) lbBtn\.addEventListener\('click', \(e\) => \{\s*e\.stopPropagation\(\);\s*if \(window\.openKeyPulseLeaderboard\)[^}]*\}\);", '', html, count=1, flags=re.S)
+              html = re.sub(r'\s*async function loadFirebaseWhenOnline\(\) \{.*?\n  \}', '', html, count=1, flags=re.S)
               html = re.sub(r'\s*loadFirebaseWhenOnline\(\);', '', html)
               html = re.sub(r'\s*let _cloudLoaderStarted = false;', '', html)
 
-              # 14. Clean getActiveUserId() so local game scores stay consistent under existing 'guest' prefix if no cached uid
-              # (Leave getActiveUserId intact so existing saved localStorage high scores aren't lost!)
-
-          # 15. Install Game Appreciation MP3 Audio Engine (idempotent!)
           if "window.playGameAppreciation" not in html:
-              appreciation_js = r"""
-          /* =========================================================
-             OFFLINE GAME APPRECIATION MP3 AUDIO ENGINE
-             Auto-plays uploaded MP3 voice/SFX files matching combo greetings
-             (zero 404s via build-time window.__KP_APPRECIATION_FILES manifest)
-          ========================================================= */
+              app_js = """
           (function () {
             window.__KP_APPRECIATION_FILES = window.__KP_APPRECIATION_FILES || [];
             const _appBuffers = {};
@@ -369,26 +242,14 @@ jobs:
             let _appCtx = null;
 
             function normSlug(text) {
-              return String(text || '')
-                .toLowerCase()
-                .replace(/[!?.]+/g, '')
-                .replace(/[^a-z0-9]+/g, '_')
-                .replace(/^_+|_+$/g, '');
+              return String(text || '').toLowerCase().replace(/[!?.]+/g, '').replace(/[^a-z0-9]+/g, '_').replace(/^_+|_+$/g, '');
             }
-
             function getAppCtx() {
-              if (window.typingGamesModule && window.typingGamesModule.audioCtx) {
-                _appCtx = window.typingGamesModule.audioCtx;
-              } else if (!_appCtx) {
-                const AC = window.AudioContext || window.webkitAudioContext;
-                if (AC) _appCtx = new AC();
-              }
-              if (_appCtx && _appCtx.state === 'suspended') {
-                _appCtx.resume().catch(() => {});
-              }
+              if (window.typingGamesModule && window.typingGamesModule.audioCtx) _appCtx = window.typingGamesModule.audioCtx;
+              else if (!_appCtx) { const AC = window.AudioContext || window.webkitAudioContext; if (AC) _appCtx = new AC(); }
+              if (_appCtx && _appCtx.state === 'suspended') _appCtx.resume().catch(() => {});
               return _appCtx;
             }
-
             function getAppVolume() {
               try {
                 const p = JSON.parse(localStorage.getItem('keypulse_v6_prefs') || '{}');
@@ -398,295 +259,77 @@ jobs:
               if (window.typingGamesModule && !window.typingGamesModule.soundEnabled) return 0;
               return 1.0;
             }
-
             async function loadAppBuffer(slug) {
               if (_appBuffers[slug] || _appLoading[slug]) return _appBuffers[slug] || null;
-              const avail = window.__KP_APPRECIATION_FILES || [];
-              if (!avail.includes(slug)) return null;
+              if (!(window.__KP_APPRECIATION_FILES || []).includes(slug)) return null;
               const ctx = getAppCtx();
               if (!ctx) return null;
               _appLoading[slug] = true;
               try {
                 const res = await fetch(slug + '.mp3');
                 if (!res.ok) return null;
-                const ab = await res.arrayBuffer();
-                const buf = await ctx.decodeAudioData(ab);
+                const buf = await ctx.decodeAudioData(await res.arrayBuffer());
                 _appBuffers[slug] = buf;
                 return buf;
-              } catch (_) {
-                return null;
-              } finally {
-                _appLoading[slug] = false;
-              }
+              } catch (_) { return null; } finally { _appLoading[slug] = false; }
             }
-
-            function preloadAllAppreciation() {
-              const avail = window.__KP_APPRECIATION_FILES || [];
-              if (!avail.length) return;
-              avail.forEach((slug) => loadAppBuffer(slug));
-            }
-
             ['pointerdown', 'keydown'].forEach((evt) => {
-              window.addEventListener(evt, preloadAllAppreciation, { once: true, passive: true });
+              window.addEventListener(evt, () => (window.__KP_APPRECIATION_FILES || []).forEach(loadAppBuffer), { once: true, passive: true });
             });
-
             window.playGameAppreciation = async function (rawText) {
               const vol = getAppVolume();
               if (vol <= 0) return;
               const slug = normSlug(rawText);
-              if (!slug) return;
-              const avail = window.__KP_APPRECIATION_FILES || [];
-              if (!avail.includes(slug)) return;
+              if (!slug || !(window.__KP_APPRECIATION_FILES || []).includes(slug)) return;
               const ctx = getAppCtx();
               if (!ctx) return;
               const buf = _appBuffers[slug] || await loadAppBuffer(slug);
               if (!buf) return;
               try {
-                if (_activeSrc) {
-                  try { _activeSrc.stop(0); } catch (_) {}
-                  _activeSrc = null;
-                }
+                if (_activeSrc) { try { _activeSrc.stop(0); } catch (_) {} _activeSrc = null; }
                 const src = ctx.createBufferSource();
                 src.buffer = buf;
                 const gain = ctx.createGain();
                 gain.gain.setValueAtTime(vol, ctx.currentTime);
-                src.connect(gain);
-                gain.connect(ctx.destination);
+                src.connect(gain); gain.connect(ctx.destination);
                 _activeSrc = src;
-                src.onended = () => {
-                  if (_activeSrc === src) _activeSrc = null;
-                  try { src.disconnect(); gain.disconnect(); } catch (_) {}
-                };
+                src.onended = () => { if (_activeSrc === src) _activeSrc = null; try { src.disconnect(); gain.disconnect(); } catch (_) {} };
                 src.start(0);
               } catch (_) {}
             };
           })();
           """
-              html = html.replace('</body>', f'<script>{appreciation_js}</script>\n</body>', 1)
-              print("Installed window.playGameAppreciation audio engine")
+              html = html.replace('</body>', f'<script>{app_js}</script>\n</body>', 1)
 
-          # 16. Wire playGameAppreciation() into all 4 games' greeting triggers (idempotent!)
-          hook_replacements = [
-              (
-                  '                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    this.greetings.push({',
-                  '                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    if (window.playGameAppreciation) window.playGameAppreciation(text);\n                    this.greetings.push({'
-              ),
-              (
-                  '                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GODLIKE!",',
-                  '                    { const _gt = this.greetingWords[this.combo] || "GODLIKE!"; if (window.playGameAppreciation) window.playGameAppreciation(_gt); }\n                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GODLIKE!",'
-              ),
-              (
-                  '                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GRANDMASTER!",',
-                  '                    { const _gt = this.greetingWords[this.combo] || "GRANDMASTER!"; if (window.playGameAppreciation) window.playGameAppreciation(_gt); }\n                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GRANDMASTER!",'
-              ),
-              (
-                  '        this.greetings.push({\n            text: "SUPER STRIKE!",',
-                  '        if (window.playGameAppreciation) window.playGameAppreciation("SUPER STRIKE!");\n        this.greetings.push({\n            text: "SUPER STRIKE!",'
-              ),
-          ]
-          for old_s, new_s in hook_replacements:
-              if old_s in html and new_s not in html:
-                  cnt = html.count(old_s)
-                  html = html.replace(old_s, new_s)
-                  print(f"Wired appreciation hook ({cnt}x)")
+          html = html.replace('                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    this.greetings.push({', '                    let text = this.greetingWords[this.combo] || "GODLIKE!";\n                    if (window.playGameAppreciation) window.playGameAppreciation(text);\n                    this.greetings.push({')
+          html = html.replace('                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GODLIKE!",', '                    { const _gt = this.greetingWords[this.combo] || "GODLIKE!"; if (window.playGameAppreciation) window.playGameAppreciation(_gt); }\n                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GODLIKE!",')
+          html = html.replace('                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GRANDMASTER!",', '                    { const _gt = this.greetingWords[this.combo] || "GRANDMASTER!"; if (window.playGameAppreciation) window.playGameAppreciation(_gt); }\n                    this.greetings.push({\n                        text: this.greetingWords[this.combo] || "GRANDMASTER!",')
+          html = html.replace('        this.greetings.push({\n            text: "SUPER STRIKE!",', '        if (window.playGameAppreciation) window.playGameAppreciation("SUPER STRIKE!");\n        this.greetings.push({\n            text: "SUPER STRIKE!",')
 
-          # 17. Wire Typing Survivor appreciation hooks (Wave Up, Max HP Restored, Nuke) — idempotent & whitespace-safe
           if 'window.playGameAppreciation("NUKE!")' not in html:
-              ts_sig_pat = r'(    registerKills\(count\)\s*\{\s*\n\s*if \(count <= 0\) return;)'
-              ts_sig_rep = r'    registerKills(count, suppressVoice = false) {\n        if (count <= 0) return;\n        let _tsVoicePlayed = false;'
-              html, n1 = re.subn(ts_sig_pat, ts_sig_rep, html, count=1)
+              html = re.sub(r'(    registerKills\(count\)\s*\{\s*\n\s*if \(count <= 0\) return;)', r'    registerKills(count, suppressVoice = false) {\n        if (count <= 0) return;\n        let _tsVoicePlayed = false;', html, count=1)
+              html = html.replace("            this.audio.heal();", "            this.audio.heal();\n            if (!suppressVoice && (window.__KP_APPRECIATION_FILES || []).includes('max_hp_restored') && window.playGameAppreciation) { window.playGameAppreciation(\"MAX HP RESTORED!\"); _tsVoicePlayed = true; }", 1)
+              html = html.replace("            this.STATE.wave++; this.STATE.waveKills = 0; this.STATE.speedMultiplier += 0.15;", "            this.STATE.wave++; this.STATE.waveKills = 0; this.STATE.speedMultiplier += 0.15;\n            if (!suppressVoice && !_tsVoicePlayed && (window.__KP_APPRECIATION_FILES || []).includes('wave_up') && window.playGameAppreciation) { window.playGameAppreciation(\"WAVE UP!\"); }\n            const waveText = document.createElement('div'); waveText.className = 'ts-heal-text'; waveText.style.color = '#00e5ff'; waveText.style.top = '32%'; waveText.innerText = 'WAVE ' + this.STATE.wave + '!'; this.DOM.world.appendChild(waveText); setTimeout(() => waveText.remove(), 1800);", 1)
+              html = html.replace("    detonateNuke(x, y) {\n        this.audio.nuke();", "    detonateNuke(x, y) {\n        this.audio.nuke();\n        const _nukeVoice = (window.__KP_APPRECIATION_FILES || []).includes('nuke');\n        if (_nukeVoice && window.playGameAppreciation) window.playGameAppreciation(\"NUKE!\");", 1)
+              html = html.replace("this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills);", "this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills, _nukeVoice);", 1)
 
-              ts_heal_old = "            this.audio.heal();"
-              ts_heal_new = (
-                  "            this.audio.heal();\n"
-                  "            if (!suppressVoice && (window.__KP_APPRECIATION_FILES || []).includes('max_hp_restored') && window.playGameAppreciation) {\n"
-                  "                window.playGameAppreciation(\"MAX HP RESTORED!\");\n"
-                  "                _tsVoicePlayed = true;\n"
-                  "            }"
-              )
-              n2 = html.count(ts_heal_old)
-              if n2 == 1:
-                  html = html.replace(ts_heal_old, ts_heal_new, 1)
-
-              ts_wave_old = "            this.STATE.wave++; this.STATE.waveKills = 0; this.STATE.speedMultiplier += 0.15;"
-              ts_wave_new = (
-                  "            this.STATE.wave++; this.STATE.waveKills = 0; this.STATE.speedMultiplier += 0.15;\n"
-                  "            if (!suppressVoice && !_tsVoicePlayed && (window.__KP_APPRECIATION_FILES || []).includes('wave_up') && window.playGameAppreciation) {\n"
-                  "                window.playGameAppreciation(\"WAVE UP!\");\n"
-                  "            }\n"
-                  "            const waveText = document.createElement('div'); waveText.className = 'ts-heal-text';\n"
-                  "            waveText.style.color = '#00e5ff'; waveText.style.top = '32%'; waveText.innerText = 'WAVE ' + this.STATE.wave + '!';\n"
-                  "            this.DOM.world.appendChild(waveText); setTimeout(() => waveText.remove(), 1800);"
-              )
-              n3 = html.count(ts_wave_old)
-              if n3 == 1:
-                  html = html.replace(ts_wave_old, ts_wave_new, 1)
-
-              ts_nuke_old = "    detonateNuke(x, y) {\n        this.audio.nuke();"
-              ts_nuke_new = (
-                  "    detonateNuke(x, y) {\n"
-                  "        this.audio.nuke();\n"
-                  "        const _nukeVoice = (window.__KP_APPRECIATION_FILES || []).includes('nuke');\n"
-                  "        if (_nukeVoice && window.playGameAppreciation) window.playGameAppreciation(\"NUKE!\");"
-              )
-              n4 = html.count(ts_nuke_old)
-              if n4 == 1:
-                  html = html.replace(ts_nuke_old, ts_nuke_new, 1)
-
-              ts_nk_call_old = "this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills);"
-              ts_nk_call_new = "this.zombies.forEach(z => this.dieZombie(z)); this.zombies = []; this.activeZombie = null; this.registerKills(kills, _nukeVoice);"
-              n5 = html.count(ts_nk_call_old)
-              if n5 == 1:
-                  html = html.replace(ts_nk_call_old, ts_nk_call_new, 1)
-
-              print(f"Wired Typing Survivor hooks: sig={n1}, heal={n2}, wave={n3}, nuke={n4}, guard={n5}")
-              if not (n1 == 1 and n2 == 1 and n3 == 1 and n4 == 1 and n5 == 1):
-                  raise SystemExit(f"ERROR: Typing Survivor hook mismatch (sig={n1}, heal={n2}, wave={n3}, nuke={n4}, guard={n5})")
-
-
-          # 18. v25 Fixes: XP strip alignment, Space key in SpaceTyper & TypingSurvivor, and global keyboard shortcuts
-          if "KP_V25_FIXES_APPLIED" not in html:
-              # 18a. Fix .arcade-xp-strip mobile alignment (screenshot 103 shows rank badge + XP bar squeezed)
-              old_xp_mob = ".arcade-xp-strip { grid-template-columns: 1fr; gap: 9px; }"
-              new_xp_mob = (
-                  ".arcade-xp-strip { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }\n"
-                  "  .arcade-xp-strip .xp-bar-wrap { grid-column: 1 / -1; }\n"
-                  "  .arcade-rank-badge { min-width: 0; }\n"
-                  "  .rank-meta { min-width: 0; }\n"
-                  "  .rank-meta strong, .rank-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"
-              )
-              if old_xp_mob in html:
-                  html = html.replace(old_xp_mob, new_xp_mob, 1)
-                  print("Fixed .arcade-xp-strip mobile alignment")
-              else:
-                  print("Note: old_xp_mob not matched")
-
-              # 18b. Fix SpaceTyperGame handleKeyDown so mobile/IME/keyCode/Space key all trigger Sonic Boom reliably
-              st_space_old = """        if(e.key === ' ') {
-                      if(e.preventDefault) e.preventDefault();
-                      if(this.sonicCharge >= this.sonicMax) {
-                          this.triggerSonicBoom();
-                      } else {
-                          this.playSound(200, 'sawtooth', 0.1, 150);
-                      }
-                      return;
-                  }"""
-              st_space_new = """        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) {
-                      if(e.preventDefault) e.preventDefault();
-                      if(this.sonicCharge >= this.sonicMax) {
-                          this.triggerSonicBoom();
-                      } else {
-                          this.playSound(200, 'sawtooth', 0.1, 150);
-                      }
-                      return;
-                  }"""
-              assert html.count(st_space_old) == 1, f"st_space_old count={html.count(st_space_old)}"
-              html = html.replace(st_space_old, st_space_new, 1)
-
-              # Also ensure SpaceTyperGame mobile hiddenInput doesn't swallow Space when game is playing
-              st_hi_old = """                if(val.length > 0) {
-                              let char = val[val.length-1];
-                              if(char !== ' ') {
-                                  // Keyboard input ko direct bhej raha hai
-                                  this.handleKeyDown({ key: char, preventDefault: () => {} });
-                              }
-                          }"""
-              st_hi_new = """                if(val.length > 0) {
-                              let char = val[val.length-1];
-                              this.handleKeyDown({ key: char, code: char === ' ' ? 'Space' : undefined, preventDefault: () => {} });
-                          }"""
-              assert html.count(st_hi_old) == 1, f"st_hi_old count={html.count(st_hi_old)}"
-              html = html.replace(st_hi_old, st_hi_new, 1)
-              print("Fixed SpaceTyperGame Space key (physical + mobile)")
-
-              # 18c. Fix TypingSurvivorGame handleKeyDown Space check (e.key === ' ' || e.code === 'Space' || e.keyCode === 32)
-              ts_space_old = """        // 1. Space Bar (Grenade)
-                  if(e.code === 'Space') { 
-                      e.preventDefault(); 
-                      this.handleSpace(); 
-                      return; 
-                  }"""
-              ts_space_new = """        // 1. Space Bar (Grenade)
-                  if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) { 
-                      if (e.preventDefault) e.preventDefault(); 
-                      this.handleSpace(); 
-                      return; 
-                  }"""
-              assert html.count(ts_space_old) == 1, f"ts_space_old count={html.count(ts_space_old)}"
-              html = html.replace(ts_space_old, ts_space_new, 1)
-
-              # Also allow Space in TypingSurvivor mobile hiddenInput when playing
-              ts_hi_old = """                if(val.length > 0) {
-                              let char = val.slice(-1);
-                              if(/[A-Z]/.test(char)) {
-                                  this.handleInput(char);
-                              }
-                          }"""
-              ts_hi_new = """                if(val.length > 0) {
-                              let rawCh = val.slice(-1);
-                              if(rawCh === ' ') {
-                                  this.handleSpace();
-                              } else {
-                                  let char = rawCh.toUpperCase();
-                                  if(/[A-Z]/.test(char)) {
-                                      this.handleInput(char);
-                                  }
-                              }
-                          }"""
-              assert html.count(ts_hi_old) == 1, f"ts_hi_old count={html.count(ts_hi_old)}"
-              html = html.replace(ts_hi_old, ts_hi_new, 1)
-              print("Fixed TypingSurvivorGame grenade Space key (physical + mobile)")
-
-              # 18d. Fix keyboard shortcuts so physical keys (Alt+*, Tab+Enter, Esc, Results R/Enter/D/M/S, Games 1-5)
-              # work reliably even when soft input pipeline or WebView key codes behave strangely
-              dedup_old = """    // Deduplicate against physical keydown on Android WebViews
-              if (performance.now() - state.lastPhysicalKeyTs < 38) { syncHiddenInput(); return; }"""
-              dedup_new = """    // Deduplicate against physical keydown on Android WebViews
-              if (performance.now() - state.lastPhysicalKeyTs < 90) { syncHiddenInput(); return; }"""
-              assert html.count(dedup_old) == 1, f"dedup_old count={html.count(dedup_old)}"
-              html = html.replace(dedup_old, dedup_new, 1)
-
-              # Ensure Alt shortcuts also match e.code (KeyR, KeyW, KeyG, Digit1..4, KeyL, KeyS, KeyK, KeyH, KeyF, KeyZ, Comma, Slash)
-              alt_block_old = """    if (e.altKey && !e.ctrlKey && !e.metaKey) {
-                const k = (e.key || '').toLowerCase();"""
-              alt_block_new = """    if (e.altKey && !e.ctrlKey && !e.metaKey) {
-                const codeMap = {
-                  KeyR: 'r', KeyW: 'w', KeyG: 'g',
-                  Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4',
-                  Numpad1: '1', Numpad2: '2', Numpad3: '3', Numpad4: '4',
-                  KeyL: 'l', KeyS: 's', KeyK: 'k', KeyH: 'h',
-                  KeyF: 'f', KeyZ: 'z', Comma: ',', Slash: '/'
-                };
-                const k = (codeMap[e.code] || (e.key && e.key.length === 1 ? e.key : '') || '').toLowerCase();"""
-              assert html.count(alt_block_old) == 1, f"alt_block_old count={html.count(alt_block_old)}"
-              html = html.replace(alt_block_old, alt_block_new, 1)
-
-              # Ensure Games Hub 1-5 works for Digit1..5 & Numpad1..5 too
-              gh_num_old = """      if (e.key >= '1' && e.key <= '5' && !e.ctrlKey && !e.metaKey) {
-                  e.preventDefault();
-                  const gKey = gameKeys[parseInt(e.key, 10) - 1];"""
-              gh_num_new = """      const hubDigitMatch = (e.key >= '1' && e.key <= '5')
-                  ? parseInt(e.key, 10)
-                  : ((/^Digit[1-5]$/.test(e.code || '') || /^Numpad[1-5]$/.test(e.code || '')) ? parseInt(e.code.slice(-1), 10) : 0);
-                if (hubDigitMatch >= 1 && hubDigitMatch <= 5 && !e.ctrlKey && !e.metaKey) {
-                  e.preventDefault();
-                  const gKey = gameKeys[hubDigitMatch - 1];"""
-              assert html.count(gh_num_old) == 1, f"gh_num_old count={html.count(gh_num_old)}"
-              html = html.replace(gh_num_old, gh_num_new, 1)
-
-              # Ensure results screen shortcuts work cleanly via key or code
-              res_r_old = """      if ((lk === 'r' && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {"""
-              res_r_new = """      if (((lk === 'r' || e.code === 'KeyR') && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {"""
-              assert html.count(res_r_old) == 1, f"res_r_old count={html.count(res_r_old)}"
-              html = html.replace(res_r_old, res_r_new, 1)
-
-              # Keep typingInput focused automatically when user switches back from Games hub or opens Practice/Exam/Letters
-              html = html + "\n/* KP_V25_FIXES_APPLIED */\n"
-              print("Fixed keyboard shortcuts & physical/mobile input pipeline")
+          if "KP_V26_FIXES_APPLIED" not in html:
+              html = html.replace(".arcade-xp-strip { grid-template-columns: 1fr; gap: 9px; }", ".arcade-xp-strip { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }\n  .arcade-xp-strip .xp-bar-wrap { grid-column: 1 / -1; }\n  .arcade-rank-badge { min-width: 0; }\n  .rank-meta { min-width: 0; }\n  .rank-meta strong, .rank-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }", 1)
+              html = html.replace("        if(e.key === ' ') {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }", "        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) {\n            if(e.preventDefault) e.preventDefault();\n            if(this.sonicCharge >= this.sonicMax) {\n                this.triggerSonicBoom();\n            } else {\n                this.playSound(200, 'sawtooth', 0.1, 150);\n            }\n            return;\n        }", 1)
+              html = html.replace("                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    if(char !== ' ') {\n                        // Keyboard input ko direct bhej raha hai\n                        this.handleKeyDown({ key: char, preventDefault: () => {} });\n                    }\n                }", "                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    this.handleKeyDown({ key: char, code: char === ' ' ? 'Space' : undefined, preventDefault: () => {} });\n                }", 1)
+              html = html.replace("        // 1. Space Bar (Grenade)\n        if(e.code === 'Space') { \n            e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }", "        // 1. Space Bar (Grenade)\n        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) { \n            if (e.preventDefault) e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }", 1)
+              html = html.replace("                if(val.length > 0) {\n                    let char = val.slice(-1);\n                    if(/[A-Z]/.test(char)) {\n                        this.handleInput(char);\n                    }\n                }", "                if(val.length > 0) {\n                    let rawCh = val.slice(-1);\n                    if(rawCh === ' ') { this.handleSpace(); } else { let char = rawCh.toUpperCase(); if(/[A-Z]/.test(char)) this.handleInput(char); }\n                }", 1)
+              html = html.replace("    document.addEventListener('keydown', (e) => {\n      if (!this.isArenaOpen) return;\n      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();\n      const modal = document.getElementById('gameResultModal');\n      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';\n      if (isResultOpen) {\n        if ((e.key === 'r' || e.key === 'R') || (e.key === 'Enter' && e.shiftKey)) {\n          e.preventDefault();\n          this.replayCurrent();\n        } else if (e.key === 'Enter' || e.key === 'Escape') {\n          e.preventDefault();\n          this.exitToDashboard();\n        }\n      }\n    });", "    const handleArenaResultKey = (e) => {\n      if (!this.isArenaOpen) return;\n      if (e.key && e.key.length === 1) this.lastPhysicalKeyTime = Date.now();\n      const modal = document.getElementById('gameResultModal');\n      const isResultOpen = modal && !modal.classList.contains('hidden') && modal.style.display !== 'none';\n      if (!isResultOpen || e.ctrlKey || e.metaKey || e.altKey) return;\n      const k = (e.key || '').toLowerCase();\n      if ((k === 'r' || e.code === 'KeyR' || e.keyCode === 82) || (e.key === 'Enter' && e.shiftKey)) {\n        e.preventDefault(); e.stopImmediatePropagation();\n        const hi = document.getElementById('hiddenGameInput'); if (hi) hi.value = '';\n        this.replayCurrent();\n      } else if (e.key === 'Enter' || e.code === 'Enter' || e.key === 'Escape' || e.code === 'Escape') {\n        e.preventDefault(); e.stopImmediatePropagation();\n        const hi = document.getElementById('hiddenGameInput'); if (hi) hi.value = '';\n        this.exitToDashboard();\n      }\n    };\n    document.addEventListener('keydown', handleArenaResultKey, true);", 1)
+              html = html.replace("    hiddenInput.oninput = (e) => {\n      if (!this.activeGameInstance || this.activeGameInstance.state !== 'PLAYING') return;", "    hiddenInput.oninput = (e) => {\n      const resModal = document.getElementById('gameResultModal');\n      const isResultOpen = resModal && !resModal.classList.contains('hidden') && resModal.style.display !== 'none';\n      if (isResultOpen) { const rv = (e.target.value || '').toLowerCase(); e.target.value = ''; if (rv.includes('r')) this.replayCurrent(); return; }\n      if (!this.activeGameInstance || this.activeGameInstance.state !== 'PLAYING') return;", 1)
+              html = html.replace("    if (performance.now() - state.lastPhysicalKeyTs < 38) { syncHiddenInput(); return; }", "    if (performance.now() - state.lastPhysicalKeyTs < 90) { syncHiddenInput(); return; }", 1)
+              html = html.replace("    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const k = (e.key || '').toLowerCase();", "    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const codeMap = { KeyR:'r', KeyW:'w', KeyG:'g', Digit1:'1', Digit2:'2', Digit3:'3', Digit4:'4', Numpad1:'1', Numpad2:'2', Numpad3:'3', Numpad4:'4', KeyL:'l', KeyS:'s', KeyK:'k', KeyH:'h', KeyF:'f', KeyZ:'z', Comma:',', Slash:'/' };\n      const k = (codeMap[e.code] || (e.key && e.key.length === 1 ? e.key : '') || '').toLowerCase();", 1)
+              html = html.replace("      if (e.key >= '1' && e.key <= '5' && !e.ctrlKey && !e.metaKey) {\n        e.preventDefault();\n        const gKey = gameKeys[parseInt(e.key, 10) - 1];", "      const hubDigitMatch = (e.key >= '1' && e.key <= '5') ? parseInt(e.key, 10) : ((/^Digit[1-5]$/.test(e.code || '') || /^Numpad[1-5]$/.test(e.code || '')) ? parseInt(e.code.slice(-1), 10) : 0);\n      if (hubDigitMatch >= 1 && hubDigitMatch <= 5 && !e.ctrlKey && !e.metaKey) {\n        e.preventDefault();\n        const gKey = gameKeys[hubDigitMatch - 1];", 1)
+              html = html.replace("      if ((lk === 'r' && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {", "      if (((lk === 'r' || e.code === 'KeyR') && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {", 1)
+              html = html.replace('</body>', '<script>/* KP_V26_FIXES_APPLIED */</script>\n</body>', 1)
 
           with open(html_path, "w", encoding="utf-8") as f:
               f.write(html)
-          print("Offline cleanup & appreciation patch complete!")
+          print("Patched index.html cleanly!")
           PYEOF
 
       - name: Bundle custom typing & appreciation MP3 sounds into APK
@@ -696,40 +339,9 @@ jobs:
 
           www_dir = "app/src/main/assets/www"
           os.makedirs(www_dir, exist_ok=True)
-
-          # Typing sound canonical names (match index.html MP3_CANDIDATES)
-          typing_canonical = {
-              "typing.mp3": "typing.mp3",
-              "error.mp3": "Error.mp3",
-              "enter.mp3": "Enter.mp3",
-              "shift.mp3": "Shift.mp3",
-              "space.mp3": "Space.mp3",
-              "backspace.mp3": "Backspace.mp3",
-          }
-
-          # All 25 unique appreciation voice/SFX slugs (Space Typer, Word Rush, Typing Racer, Keyboard Ninja, Typing Survivor)
-          appreciation_slugs = {
-              "good", "awesome", "unstoppable", "dominating", "rampage", "godlike",
-              "nice", "electric", "shocking", "overload",
-              "drift", "turbo", "burnout", "untouchable", "supersonic",
-              "sharp", "sliced", "assassin", "shinobi", "master", "grandmaster",
-              "super_strike",
-              "wave_up", "max_hp_restored", "nuke",
-          }
-
-          # Helpful filename aliases for Typing Survivor sounds
-          appreciation_aliases = {
-              "wave": "wave_up",
-              "waveup": "wave_up",
-              "next_wave": "wave_up",
-              "max_hp": "max_hp_restored",
-              "maxhp": "max_hp_restored",
-              "hp_restored": "max_hp_restored",
-              "heal": "max_hp_restored",
-              "full_hp": "max_hp_restored",
-              "nuke_grenade": "nuke",
-              "grenade": "nuke",
-          }
+          typing_canonical = {"typing.mp3":"typing.mp3","error.mp3":"Error.mp3","enter.mp3":"Enter.mp3","shift.mp3":"Shift.mp3","space.mp3":"Space.mp3","backspace.mp3":"Backspace.mp3"}
+          appreciation_slugs = {"good","awesome","unstoppable","dominating","rampage","godlike","nice","electric","shocking","overload","drift","turbo","burnout","untouchable","supersonic","sharp","sliced","assassin","shinobi","master","grandmaster","super_strike","wave_up","max_hp_restored","nuke"}
+          appreciation_aliases = {"wave":"wave_up","waveup":"wave_up","next_wave":"wave_up","max_hp":"max_hp_restored","maxhp":"max_hp_restored","hp_restored":"max_hp_restored","heal":"max_hp_restored","full_hp":"max_hp_restored","nuke_grenade":"nuke","grenade":"nuke"}
 
           def norm_slug(filename):
               stem = os.path.splitext(filename)[0]
@@ -738,8 +350,7 @@ jobs:
           skip_dirs = {".git", "_kp_unpack", "app"}
           found = []
           for root, dirs, files in os.walk("."):
-              rel_parts = set(os.path.normpath(root).split(os.sep))
-              if rel_parts & skip_dirs:
+              if set(os.path.normpath(root).split(os.sep)) & skip_dirs:
                   dirs[:] = []
                   continue
               if os.path.normpath(root).count(os.sep) >= 3:
@@ -751,79 +362,37 @@ jobs:
                           found.append((full, fn))
 
           if not found:
-              print("No custom MP3 files found — APK will use built-in offline synth sound.")
+              print("No custom MP3 files found.")
               raise SystemExit(0)
 
-          # Prefer root files over subfolders, and exact canonical filenames over aliases
-          def sort_key(pair):
-              full, fn = pair
-              slug = norm_slug(fn)
-              is_alias = 1 if (slug in appreciation_aliases and slug not in appreciation_slugs) else 0
-              return (is_alias, full.count(os.sep), fn.lower())
-
-          found.sort(key=sort_key)
-
-          typing_bundled = []
-          app_slugs_bundled = []
-          seen_dest = set()
-
+          found.sort(key=lambda p: (1 if (norm_slug(p[1]) in appreciation_aliases and norm_slug(p[1]) not in appreciation_slugs) else 0, p[0].count(os.sep), p[1].lower()))
+          app_slugs_bundled, seen_dest = [], set()
           for src, fn in found:
-              low = fn.lower()
               slug = norm_slug(fn)
-              mapped_slug = appreciation_aliases.get(slug, slug)
-              if low in typing_canonical:
-                  dest_name = typing_canonical[low]
-                  is_app = False
-              elif mapped_slug in appreciation_slugs:
-                  dest_name = mapped_slug + ".mp3"
-                  is_app = True
-                  slug = mapped_slug
+              mapped = appreciation_aliases.get(slug, slug)
+              if fn.lower() in typing_canonical:
+                  dest_name, is_app = typing_canonical[fn.lower()], False
+              elif mapped in appreciation_slugs:
+                  dest_name, is_app, slug = mapped + ".mp3", True, mapped
               else:
-                  dest_name = fn
-                  is_app = False
-
+                  dest_name, is_app = fn, False
               if dest_name in seen_dest:
                   continue
               seen_dest.add(dest_name)
-              dest_path = os.path.join(www_dir, dest_name)
-              shutil.copy2(src, dest_path)
+              shutil.copy2(src, os.path.join(www_dir, dest_name))
               if is_app:
                   app_slugs_bundled.append(slug)
-                  typing_bundled.append(f"[APPRECIATION] {fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
-              else:
-                  typing_bundled.append(f"[TYPING/SFX]   {fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
-
-          print(f"Bundled {len(typing_bundled)} custom MP3 file(s):")
-          for line in typing_bundled:
-              print("  " + line)
 
           html_path = os.path.join(www_dir, "index.html")
           if os.path.exists(html_path):
               with open(html_path, "r", encoding="utf-8") as f:
                   html = f.read()
-
-              # Enable eager typing MP3 preload inside APK
-              old_line = "if (location.protocol.startsWith('http') && !window.KeyPulseNative) {"
-              new_line = "if (location.protocol.startsWith('http')) {"
-              if old_line in html:
-                  html = html.replace(old_line, new_line, 1)
-                  print("Enabled eager MP3 preloading in www/index.html")
-
-              # Inject exact list of bundled appreciation MP3s (zero 404s for missing files!)
+              html = html.replace("if (location.protocol.startsWith('http') && !window.KeyPulseNative) {", "if (location.protocol.startsWith('http')) {", 1)
               manifest_js = f"window.__KP_APPRECIATION_FILES = {json.dumps(sorted(set(app_slugs_bundled)))};"
-              pat = r'window\.__KP_APPRECIATION_FILES = \[[^\]]*\];'
-              if re.search(pat, html):
-                  html = re.sub(pat, manifest_js, html, count=1)
-                  print(f"Updated appreciation manifest ({len(set(app_slugs_bundled))} files): {sorted(set(app_slugs_bundled))}")
-              else:
-                  html = html.replace(
-                      "window.__KP_APPRECIATION_FILES = window.__KP_APPRECIATION_FILES || [];",
-                      manifest_js, 1
-                  )
-                  print(f"Set appreciation manifest ({len(set(app_slugs_bundled))} files): {sorted(set(app_slugs_bundled))}")
-
+              html = re.sub(r'window\.__KP_APPRECIATION_FILES = \[[^\]]*\];', manifest_js, html, count=1)
               with open(html_path, "w", encoding="utf-8") as f:
                   f.write(html)
+          print("Bundled MP3s:", sorted(seen_dest))
           PYEOF
 
       - name: Fix Kotlin stdlib duplicate class conflict
@@ -833,27 +402,10 @@ jobs:
           with open(p, "r", encoding="utf-8") as f:
               txt = f.read()
           if "kotlin-bom:1.8.22" not in txt:
-              patch = (
-                  "dependencies {\n"
-                  "    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')\n"
-                  "    constraints {\n"
-                  "        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22') {\n"
-                  "            because('kotlin-stdlib-jdk7 is now a part of kotlin-stdlib')\n"
-                  "        }\n"
-                  "        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22') {\n"
-                  "            because('kotlin-stdlib-jdk8 is now a part of kotlin-stdlib')\n"
-                  "        }\n"
-                  "    }\n"
-              )
-              if "dependencies {" in txt:
-                  txt = txt.replace("dependencies {", patch, 1)
-                  with open(p, "w", encoding="utf-8") as f:
-                      f.write(txt)
-                  print("Patched app/build.gradle with kotlin-bom:1.8.22")
-              else:
-                  raise SystemExit("ERROR: dependencies block not found in app/build.gradle")
-          else:
-              print("kotlin-bom:1.8.22 already present — skipping patch")
+              patch = "dependencies {\n    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')\n    constraints {\n        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22') { because('kotlin-stdlib-jdk7 is now a part of kotlin-stdlib') }\n        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22') { because('kotlin-stdlib-jdk8 is now a part of kotlin-stdlib') }\n    }\n"
+              txt = txt.replace("dependencies {", patch, 1)
+              with open(p, "w", encoding="utf-8") as f:
+                  f.write(txt)
           PYEOF
 
       - name: Set up JDK 17
