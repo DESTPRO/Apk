@@ -543,6 +543,147 @@ jobs:
               if not (n1 == 1 and n2 == 1 and n3 == 1 and n4 == 1 and n5 == 1):
                   raise SystemExit(f"ERROR: Typing Survivor hook mismatch (sig={n1}, heal={n2}, wave={n3}, nuke={n4}, guard={n5})")
 
+
+          # 18. v25 Fixes: XP strip alignment, Space key in SpaceTyper & TypingSurvivor, and global keyboard shortcuts
+          if "KP_V25_FIXES_APPLIED" not in html:
+              # 18a. Fix .arcade-xp-strip mobile alignment (screenshot 103 shows rank badge + XP bar squeezed)
+              old_xp_mob = ".arcade-xp-strip { grid-template-columns: 1fr; gap: 9px; }"
+              new_xp_mob = (
+                  ".arcade-xp-strip { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }\n"
+                  "  .arcade-xp-strip .xp-bar-wrap { grid-column: 1 / -1; }\n"
+                  "  .arcade-rank-badge { min-width: 0; }\n"
+                  "  .rank-meta { min-width: 0; }\n"
+                  "  .rank-meta strong, .rank-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }"
+              )
+              if old_xp_mob in html:
+                  html = html.replace(old_xp_mob, new_xp_mob, 1)
+                  print("Fixed .arcade-xp-strip mobile alignment")
+              else:
+                  print("Note: old_xp_mob not matched")
+
+              # 18b. Fix SpaceTyperGame handleKeyDown so mobile/IME/keyCode/Space key all trigger Sonic Boom reliably
+              st_space_old = """        if(e.key === ' ') {
+                      if(e.preventDefault) e.preventDefault();
+                      if(this.sonicCharge >= this.sonicMax) {
+                          this.triggerSonicBoom();
+                      } else {
+                          this.playSound(200, 'sawtooth', 0.1, 150);
+                      }
+                      return;
+                  }"""
+              st_space_new = """        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) {
+                      if(e.preventDefault) e.preventDefault();
+                      if(this.sonicCharge >= this.sonicMax) {
+                          this.triggerSonicBoom();
+                      } else {
+                          this.playSound(200, 'sawtooth', 0.1, 150);
+                      }
+                      return;
+                  }"""
+              assert html.count(st_space_old) == 1, f"st_space_old count={html.count(st_space_old)}"
+              html = html.replace(st_space_old, st_space_new, 1)
+
+              # Also ensure SpaceTyperGame mobile hiddenInput doesn't swallow Space when game is playing
+              st_hi_old = """                if(val.length > 0) {
+                              let char = val[val.length-1];
+                              if(char !== ' ') {
+                                  // Keyboard input ko direct bhej raha hai
+                                  this.handleKeyDown({ key: char, preventDefault: () => {} });
+                              }
+                          }"""
+              st_hi_new = """                if(val.length > 0) {
+                              let char = val[val.length-1];
+                              this.handleKeyDown({ key: char, code: char === ' ' ? 'Space' : undefined, preventDefault: () => {} });
+                          }"""
+              assert html.count(st_hi_old) == 1, f"st_hi_old count={html.count(st_hi_old)}"
+              html = html.replace(st_hi_old, st_hi_new, 1)
+              print("Fixed SpaceTyperGame Space key (physical + mobile)")
+
+              # 18c. Fix TypingSurvivorGame handleKeyDown Space check (e.key === ' ' || e.code === 'Space' || e.keyCode === 32)
+              ts_space_old = """        // 1. Space Bar (Grenade)
+                  if(e.code === 'Space') { 
+                      e.preventDefault(); 
+                      this.handleSpace(); 
+                      return; 
+                  }"""
+              ts_space_new = """        // 1. Space Bar (Grenade)
+                  if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) { 
+                      if (e.preventDefault) e.preventDefault(); 
+                      this.handleSpace(); 
+                      return; 
+                  }"""
+              assert html.count(ts_space_old) == 1, f"ts_space_old count={html.count(ts_space_old)}"
+              html = html.replace(ts_space_old, ts_space_new, 1)
+
+              # Also allow Space in TypingSurvivor mobile hiddenInput when playing
+              ts_hi_old = """                if(val.length > 0) {
+                              let char = val.slice(-1);
+                              if(/[A-Z]/.test(char)) {
+                                  this.handleInput(char);
+                              }
+                          }"""
+              ts_hi_new = """                if(val.length > 0) {
+                              let rawCh = val.slice(-1);
+                              if(rawCh === ' ') {
+                                  this.handleSpace();
+                              } else {
+                                  let char = rawCh.toUpperCase();
+                                  if(/[A-Z]/.test(char)) {
+                                      this.handleInput(char);
+                                  }
+                              }
+                          }"""
+              assert html.count(ts_hi_old) == 1, f"ts_hi_old count={html.count(ts_hi_old)}"
+              html = html.replace(ts_hi_old, ts_hi_new, 1)
+              print("Fixed TypingSurvivorGame grenade Space key (physical + mobile)")
+
+              # 18d. Fix keyboard shortcuts so physical keys (Alt+*, Tab+Enter, Esc, Results R/Enter/D/M/S, Games 1-5)
+              # work reliably even when soft input pipeline or WebView key codes behave strangely
+              dedup_old = """    // Deduplicate against physical keydown on Android WebViews
+              if (performance.now() - state.lastPhysicalKeyTs < 38) { syncHiddenInput(); return; }"""
+              dedup_new = """    // Deduplicate against physical keydown on Android WebViews
+              if (performance.now() - state.lastPhysicalKeyTs < 90) { syncHiddenInput(); return; }"""
+              assert html.count(dedup_old) == 1, f"dedup_old count={html.count(dedup_old)}"
+              html = html.replace(dedup_old, dedup_new, 1)
+
+              # Ensure Alt shortcuts also match e.code (KeyR, KeyW, KeyG, Digit1..4, KeyL, KeyS, KeyK, KeyH, KeyF, KeyZ, Comma, Slash)
+              alt_block_old = """    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+                const k = (e.key || '').toLowerCase();"""
+              alt_block_new = """    if (e.altKey && !e.ctrlKey && !e.metaKey) {
+                const codeMap = {
+                  KeyR: 'r', KeyW: 'w', KeyG: 'g',
+                  Digit1: '1', Digit2: '2', Digit3: '3', Digit4: '4',
+                  Numpad1: '1', Numpad2: '2', Numpad3: '3', Numpad4: '4',
+                  KeyL: 'l', KeyS: 's', KeyK: 'k', KeyH: 'h',
+                  KeyF: 'f', KeyZ: 'z', Comma: ',', Slash: '/'
+                };
+                const k = (codeMap[e.code] || (e.key && e.key.length === 1 ? e.key : '') || '').toLowerCase();"""
+              assert html.count(alt_block_old) == 1, f"alt_block_old count={html.count(alt_block_old)}"
+              html = html.replace(alt_block_old, alt_block_new, 1)
+
+              # Ensure Games Hub 1-5 works for Digit1..5 & Numpad1..5 too
+              gh_num_old = """      if (e.key >= '1' && e.key <= '5' && !e.ctrlKey && !e.metaKey) {
+                  e.preventDefault();
+                  const gKey = gameKeys[parseInt(e.key, 10) - 1];"""
+              gh_num_new = """      const hubDigitMatch = (e.key >= '1' && e.key <= '5')
+                  ? parseInt(e.key, 10)
+                  : ((/^Digit[1-5]$/.test(e.code || '') || /^Numpad[1-5]$/.test(e.code || '')) ? parseInt(e.code.slice(-1), 10) : 0);
+                if (hubDigitMatch >= 1 && hubDigitMatch <= 5 && !e.ctrlKey && !e.metaKey) {
+                  e.preventDefault();
+                  const gKey = gameKeys[hubDigitMatch - 1];"""
+              assert html.count(gh_num_old) == 1, f"gh_num_old count={html.count(gh_num_old)}"
+              html = html.replace(gh_num_old, gh_num_new, 1)
+
+              # Ensure results screen shortcuts work cleanly via key or code
+              res_r_old = """      if ((lk === 'r' && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {"""
+              res_r_new = """      if (((lk === 'r' || e.code === 'KeyR') && !e.ctrlKey && !e.metaKey) || (e.key === 'Enter' && e.shiftKey)) {"""
+              assert html.count(res_r_old) == 1, f"res_r_old count={html.count(res_r_old)}"
+              html = html.replace(res_r_old, res_r_new, 1)
+
+              # Keep typingInput focused automatically when user switches back from Games hub or opens Practice/Exam/Letters
+              html = html + "\n/* KP_V25_FIXES_APPLIED */\n"
+              print("Fixed keyboard shortcuts & physical/mobile input pipeline")
+
           with open(html_path, "w", encoding="utf-8") as f:
               f.write(html)
           print("Offline cleanup & appreciation patch complete!")
