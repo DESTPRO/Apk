@@ -188,6 +188,77 @@ jobs:
           print(f"Applied custom logo from {logo_path} (size={w}x{h}, transparent={is_transparent}, full_bleed={full_bleed}, bg={bg_hex})")
           PYEOF
 
+      - name: Bundle custom MP3 typing sounds into APK
+        run: |
+          python3 - <<'PYEOF'
+          import os, shutil
+
+          www_dir = "app/src/main/assets/www"
+          os.makedirs(www_dir, exist_ok=True)
+
+          # Canonical names match index.html MP3_CANDIDATES[slot][0] (zero 404s on case-sensitive Android assets)
+          canonical = {
+              "typing.mp3": "typing.mp3",
+              "error.mp3": "Error.mp3",
+              "enter.mp3": "Enter.mp3",
+              "shift.mp3": "Shift.mp3",
+              "space.mp3": "Space.mp3",
+              "backspace.mp3": "Backspace.mp3",
+          }
+
+          skip_dirs = {".git", "_kp_unpack", "app"}
+          found = []
+          for root, dirs, files in os.walk("."):
+              rel_parts = set(os.path.normpath(root).split(os.sep))
+              if rel_parts & skip_dirs:
+                  dirs[:] = []
+                  continue
+              if os.path.normpath(root).count(os.sep) >= 3:
+                  dirs[:] = []
+              for fn in sorted(files):
+                  if fn.lower().endswith(".mp3"):
+                      full = os.path.join(root, fn)
+                      if os.path.getsize(full) > 0:
+                          found.append((full, fn))
+
+          # Also check sounds/ inside app/src/main/assets/www if user unpacked them there
+          if not found:
+              print("No custom MP3 files found — APK will use built-in offline synth sound.")
+              raise SystemExit(0)
+
+          bundled = []
+          seen_dest = set()
+          # Prefer root files over deeper subfolders
+          found.sort(key=lambda pair: (pair[0].count(os.sep), pair[1].lower()))
+          for src, fn in found:
+              dest_name = canonical.get(fn.lower(), fn)
+              if dest_name in seen_dest:
+                  continue
+              seen_dest.add(dest_name)
+              dest_path = os.path.join(www_dir, dest_name)
+              shutil.copy2(src, dest_path)
+              bundled.append(f"{fn} -> www/{dest_name} ({os.path.getsize(dest_path)} bytes)")
+
+          print(f"Bundled {len(bundled)} custom MP3 sound(s):")
+          for line in bundled:
+              print("  " + line)
+
+          # Enable eager MP3 preloading inside APK so even the very first keypress plays the real MP3
+          html_path = os.path.join(www_dir, "index.html")
+          if os.path.exists(html_path):
+              with open(html_path, "r", encoding="utf-8") as f:
+                  html = f.read()
+              old_line = "if (location.protocol.startsWith('http') && !window.KeyPulseNative) {"
+              new_line = "if (location.protocol.startsWith('http')) {"
+              if old_line in html:
+                  html = html.replace(old_line, new_line, 1)
+                  with open(html_path, "w", encoding="utf-8") as f:
+                      f.write(html)
+                  print("Enabled eager MP3 preloading in www/index.html")
+              else:
+                  print("Eager MP3 preload already enabled or line not matched — skipped")
+          PYEOF
+
       - name: Fix Kotlin stdlib duplicate class conflict
         run: |
           python3 - <<'PYEOF'
