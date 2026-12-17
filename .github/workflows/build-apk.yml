@@ -38,6 +38,186 @@ jobs:
           test -f "settings.gradle" || { echo "ERROR: settings.gradle not found!"; exit 1; }
           test -f "app/src/main/assets/www/index.html" || { echo "ERROR: www/index.html not found!"; exit 1; }
 
+      - name: Apply custom logo.png as APK & splash icon
+        run: |
+          LOGO_FILE=$(find . -maxdepth 3 -type f -iname "logo.png" -not -path "./.git/*" -not -path "./app/src/main/res/*" -not -path "./_kp_unpack/*" | head -n 1 || true)
+          if [ -z "$LOGO_FILE" ]; then
+            echo "No custom logo.png found — keeping default KeyPulse icon."
+            exit 0
+          fi
+          echo "Found custom logo: $LOGO_FILE"
+          if ! python3 -c "import PIL" 2>/dev/null; then
+            sudo apt-get update -qq && sudo apt-get install -y -qq python3-pil || python3 -m pip install --quiet --break-system-packages pillow
+          fi
+          LOGO_FILE="$LOGO_FILE" python3 - <<'PYEOF'
+          import os
+          from PIL import Image, ImageDraw, ImageOps
+
+          logo_path = os.environ["LOGO_FILE"]
+          res_dir = "app/src/main/res"
+
+          src = ImageOps.exif_transpose(Image.open(logo_path)).convert("RGBA")
+          w, h = src.size
+
+          # Trim outer fully-transparent margins if present
+          alpha_bbox = src.split()[3].getbbox()
+          corners = [
+              src.getpixel((0, 0)),
+              src.getpixel((w - 1, 0)),
+              src.getpixel((0, h - 1)),
+              src.getpixel((w - 1, h - 1)),
+          ]
+          is_transparent = any(c[3] < 220 for c in corners)
+
+          if is_transparent and alpha_bbox:
+              src = src.crop(alpha_bbox)
+              bg_rgba = (5, 7, 10, 255)
+              bg_hex = "#05070a"
+              fg_ratio = 0.62
+              full_bleed = False
+          else:
+              # Detect whether all 4 corners share roughly the same solid color
+              def close_rgb(c1, c2, tol=28):
+                  return all(abs(c1[i] - c2[i]) <= tol for i in range(3))
+
+              solid_bg = all(close_rgb(corners[0], c) for c in corners[1:])
+              if solid_bg:
+                  r = sum(c[0] for c in corners) // 4
+                  g = sum(c[1] for c in corners) // 4
+                  b = sum(c[2] for c in corners) // 4
+                  bg_rgba = (r, g, b, 255)
+                  bg_hex = f"#{r:02x}{g:02x}{b:02x}"
+                  fg_ratio = 0.66
+                  full_bleed = False
+              else:
+                  # Gradient or photo logo: fill edge-to-edge on legacy icon, safe scale on adaptive foreground
+                  avg_r = sum(c[0] for c in corners) // 4
+                  avg_g = sum(c[1] for c in corners) // 4
+                  avg_b = sum(c[2] for c in corners) // 4
+                  bg_rgba = (avg_r, avg_g, avg_b, 255)
+                  bg_hex = f"#{avg_r:02x}{avg_g:02x}{avg_b:02x}"
+                  fg_ratio = 0.72
+                  full_bleed = True
+
+          def fit_logo(img, target_px, ratio, canvas_rgba):
+              canvas = Image.new("RGBA", (target_px, target_px), canvas_rgba)
+              inner = max(1, int(round(target_px * ratio)))
+              resized = ImageOps.contain(img, (inner, inner), Image.Resampling.LANCZOS)
+              ox = (target_px - resized.width) // 2
+              oy = (target_px - resized.height) // 2
+              canvas.alpha_composite(resized, (ox, oy))
+              return canvas
+
+          def make_legacy_square(size):
+              if full_bleed:
+                  base = ImageOps.fit(src, (size, size), Image.Resampling.LANCZOS)
+              else:
+                  base = fit_logo(src, size, 0.84 if is_transparent else 0.90, bg_rgba)
+              mask = Image.new("L", (size * 4, size * 4), 0)
+              md = ImageDraw.Draw(mask)
+              r = int(size * 4 * 0.22)
+              md.rounded_rectangle((0, 0, size * 4 - 1, size * 4 - 1), radius=r, fill=255)
+              mask = mask.resize((size, size), Image.Resampling.LANCZOS)
+              out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              out.paste(base, (0, 0), mask)
+              return out
+
+          def make_legacy_round(size):
+              if full_bleed:
+                  base = ImageOps.fit(src, (size, size), Image.Resampling.LANCZOS)
+              else:
+                  base = fit_logo(src, size, 0.78 if is_transparent else 0.86, bg_rgba)
+              mask = Image.new("L", (size * 4, size * 4), 0)
+              md = ImageDraw.Draw(mask)
+              md.ellipse((0, 0, size * 4 - 1, size * 4 - 1), fill=255)
+              mask = mask.resize((size, size), Image.Resampling.LANCZOS)
+              out = Image.new("RGBA", (size, size), (0, 0, 0, 0))
+              out.paste(base, (0, 0), mask)
+              return out
+
+          def make_adaptive_fg(size):
+              return fit_logo(src, size, fg_ratio, (0, 0, 0, 0))
+
+          densities = {
+              "mipmap-mdpi": (48, 108),
+              "mipmap-hdpi": (72, 162),
+              "mipmap-xhdpi": (96, 216),
+              "mipmap-xxhdpi": (144, 324),
+              "mipmap-xxxhdpi": (192, 432),
+          }
+
+          for folder, (legacy_px, fg_px) in densities.items():
+              d = os.path.join(res_dir, folder)
+              os.makedirs(d, exist_ok=True)
+              make_legacy_square(legacy_px).save(os.path.join(d, "ic_launcher.png"), "PNG")
+              make_legacy_round(legacy_px).save(os.path.join(d, "ic_launcher_round.png"), "PNG")
+              make_adaptive_fg(fg_px).save(os.path.join(d, "ic_launcher_foreground.png"), "PNG")
+
+          # Update adaptive icon background color to match logo.png seamlessly
+          colors_path = os.path.join(res_dir, "values", "colors.xml")
+          if os.path.exists(colors_path):
+              import re
+              with open(colors_path, "r", encoding="utf-8") as f:
+                  ctxt = f.read()
+              ctxt = re.sub(
+                  r'<color name="ic_launcher_bg">[^<]+</color>',
+                  f'<color name="ic_launcher_bg">{bg_hex}</color>',
+                  ctxt,
+              )
+              with open(colors_path, "w", encoding="utf-8") as f:
+                  f.write(ctxt)
+
+          # Also generate crisp rounded splash_logo.png for app launch screen
+          draw_dir = os.path.join(res_dir, "drawable")
+          os.makedirs(draw_dir, exist_ok=True)
+          make_legacy_square(256).save(os.path.join(draw_dir, "splash_logo.png"), "PNG")
+          launch_xml = os.path.join(draw_dir, "launch_background.xml")
+          with open(launch_xml, "w", encoding="utf-8") as f:
+              f.write(
+                  '<?xml version="1.0" encoding="utf-8"?>\n'
+                  '<layer-list xmlns:android="http://schemas.android.com/apk/res/android">\n'
+                  '    <item android:drawable="@color/kp_bg" />\n'
+                  '    <item\n'
+                  '        android:width="108dp"\n'
+                  '        android:height="108dp"\n'
+                  '        android:drawable="@drawable/splash_logo"\n'
+                  '        android:gravity="center" />\n'
+                  '</layer-list>\n'
+              )
+
+          print(f"Applied custom logo from {logo_path} (size={w}x{h}, transparent={is_transparent}, full_bleed={full_bleed}, bg={bg_hex})")
+          PYEOF
+
+      - name: Fix Kotlin stdlib duplicate class conflict
+        run: |
+          python3 - <<'PYEOF'
+          p = "app/build.gradle"
+          with open(p, "r", encoding="utf-8") as f:
+              txt = f.read()
+          if "kotlin-bom:1.8.22" not in txt:
+              patch = (
+                  "dependencies {\n"
+                  "    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')\n"
+                  "    constraints {\n"
+                  "        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk7:1.8.22') {\n"
+                  "            because('kotlin-stdlib-jdk7 is now a part of kotlin-stdlib')\n"
+                  "        }\n"
+                  "        implementation('org.jetbrains.kotlin:kotlin-stdlib-jdk8:1.8.22') {\n"
+                  "            because('kotlin-stdlib-jdk8 is now a part of kotlin-stdlib')\n"
+                  "        }\n"
+                  "    }\n"
+              )
+              if "dependencies {" in txt:
+                  txt = txt.replace("dependencies {", patch, 1)
+                  with open(p, "w", encoding="utf-8") as f:
+                      f.write(txt)
+                  print("Patched app/build.gradle with kotlin-bom:1.8.22")
+              else:
+                  raise SystemExit("ERROR: dependencies block not found in app/build.gradle")
+          else:
+              print("kotlin-bom:1.8.22 already present — skipping patch")
+          PYEOF
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
