@@ -16,32 +16,51 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Unpack ZIP automatically if uploaded as single archive
-        shell: bash
-        run: |
-          if [ ! -f "app/src/main/assets/www/index.html" ]; then
-            ZIP_FILE=$(ls -1 *.zip 2>/dev/null | head -n 1 || true)
-            if [ -n "$ZIP_FILE" ]; then
-              echo "Detected $ZIP_FILE — unpacking project..."
-              mkdir -p _kp_unpack
-              unzip -oq "$ZIP_FILE" -d _kp_unpack
-              if [ -f "_kp_unpack/settings.gradle" ]; then
-                cp -rf _kp_unpack/. .
-              else
-                SUBDIR=$(find _kp_unpack -maxdepth 2 -name "settings.gradle" -printf "%h\n" | head -n 1)
-                if [ -n "$SUBDIR" ]; then
-                  cp -rf "$SUBDIR"/. .
-                fi
-              fi
-              rm -rf _kp_unpack
-            fi
-          fi
-          test -f "app/src/main/assets/www/index.html" || { echo "ERROR: www/index.html not found!"; exit 1; }
-
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+
+      - name: Unpack ZIP automatically if uploaded as single archive
+        shell: bash
+        run: |
+          python - <<'PYEOF'
+          import os, glob, shutil, zipfile
+
+          if not os.path.exists("app/src/main/assets/www/index.html"):
+              zips = sorted(glob.glob("*.zip"))
+              if zips:
+                  zf_path = zips[0]
+                  print(f"Detected {zf_path} — unpacking project...")
+                  unpack_dir = "_kp_unpack"
+                  if os.path.exists(unpack_dir):
+                      shutil.rmtree(unpack_dir)
+                  with zipfile.ZipFile(zf_path, "r") as zf:
+                      zf.extractall(unpack_dir)
+
+                  src_root = None
+                  if os.path.exists(os.path.join(unpack_dir, "settings.gradle")):
+                      src_root = unpack_dir
+                  else:
+                      for root, dirs, files in os.walk(unpack_dir):
+                          if "settings.gradle" in files:
+                              src_root = root
+                              break
+
+                  if src_root:
+                      for item in os.listdir(src_root):
+                          s = os.path.join(src_root, item)
+                          d = os.path.join(".", item)
+                          if os.path.isdir(s):
+                              shutil.copytree(s, d, dirs_exist_ok=True)
+                          else:
+                              shutil.copy2(s, d)
+                  shutil.rmtree(unpack_dir, ignore_errors=True)
+
+          if not os.path.exists("app/src/main/assets/www/index.html"):
+              raise SystemExit("ERROR: app/src/main/assets/www/index.html not found!")
+          print("Project unpacked and verified!")
+          PYEOF
 
       - name: Set up Node.js 20
         uses: actions/setup-node@v4
