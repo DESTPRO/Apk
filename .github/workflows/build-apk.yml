@@ -445,6 +445,106 @@ jobs:
               print(f"Configured APK audio manifest ({typing_bundled_count} typing MP3s, {len(sfx_slugs_bundled)} game SFX)")
           PYEOF
 
+      - name: Apply custom logo.png as Android App Icon
+        run: |
+          python3 -m pip install --quiet pillow
+          python3 - <<'PYEOF'
+          import os, shutil, urllib.request
+          from PIL import Image, ImageOps, ImageDraw
+
+          skip_dirs = {".git", "_kp_unpack", "desktop-build"}
+          logo_names = ("logo.png", "logo.webp", "logo.jpg", "logo.jpeg")
+          logo_path = None
+
+          for root, dirs, files in os.walk("."):
+              norm_root = os.path.normpath(root).replace("\\", "/")
+              parts = set(norm_root.split("/"))
+              if parts & skip_dirs or norm_root.startswith("app/src/main/res"):
+                  dirs[:] = []
+                  continue
+              for target in logo_names:
+                  for fn in sorted(files):
+                      if fn.lower() == target:
+                          full = os.path.join(root, fn)
+                          if os.path.getsize(full) > 0:
+                              logo_path = full
+                              break
+                  if logo_path:
+                      break
+              if logo_path:
+                  break
+
+          if not logo_path:
+              tmp_logo = "_kp_fetched_logo.png"
+              try:
+                  req = urllib.request.Request(
+                      "https://destpro.github.io/Keypulse/logo.png",
+                      headers={"User-Agent": "KeyPulse-Build/2.0"}
+                  )
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      data = resp.read()
+                      if len(data) > 200:
+                          with open(tmp_logo, "wb") as lf:
+                              lf.write(data)
+                          logo_path = tmp_logo
+                          print("Fetched logo.png from https://destpro.github.io/Keypulse/logo.png")
+              except Exception as e:
+                  print(f"Remote logo fetch skipped: {e}")
+
+          if not logo_path:
+              print("No custom logo.png found — keeping default launcher icons.")
+              raise SystemExit(0)
+
+          print(f"Applying custom Android app icon from: {logo_path}")
+          raw = ImageOps.exif_transpose(Image.open(logo_path)).convert("RGBA")
+          side = max(raw.width, raw.height)
+          sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
+          sq.alpha_composite(raw, ((side - raw.width) // 2, (side - raw.height) // 2))
+
+          # Save crisp logo.png inside assets/www/ too
+          www_logo = os.path.join("app/src/main/assets/www", "logo.png")
+          os.makedirs(os.path.dirname(www_logo), exist_ok=True)
+          sq.resize((512, 512), Image.Resampling.LANCZOS).save(www_logo, format="PNG")
+
+          densities = [
+              ("mipmap-mdpi", 48, 108),
+              ("mipmap-hdpi", 72, 162),
+              ("mipmap-xhdpi", 96, 216),
+              ("mipmap-xxhdpi", 144, 324),
+              ("mipmap-xxxhdpi", 192, 432),
+          ]
+
+          bg_color = (5, 7, 10, 255)
+          for folder, legacy_sz, fg_sz in densities:
+              out_dir = os.path.join("app/src/main/res", folder)
+              os.makedirs(out_dir, exist_ok=True)
+
+              # 1. Square Legacy Icon (ic_launcher.png)
+              leg_bg = Image.new("RGBA", (legacy_sz, legacy_sz), bg_color)
+              leg_icon = sq.resize((legacy_sz, legacy_sz), Image.Resampling.LANCZOS)
+              leg_bg.alpha_composite(leg_icon)
+              leg_bg.save(os.path.join(out_dir, "ic_launcher.png"), format="PNG")
+
+              # 2. Circular Round Icon (ic_launcher_round.png)
+              mask = Image.new("L", (legacy_sz, legacy_sz), 0)
+              ImageDraw.Draw(mask).ellipse((0, 0, legacy_sz - 1, legacy_sz - 1), fill=255)
+              rnd = Image.new("RGBA", (legacy_sz, legacy_sz), (0, 0, 0, 0))
+              rnd.paste(leg_bg, (0, 0), mask)
+              rnd.save(os.path.join(out_dir, "ic_launcher_round.png"), format="PNG")
+
+              # 3. Adaptive Icon Foreground (safe-zone padded so Android mask never crops logo)
+              fg = Image.new("RGBA", (fg_sz, fg_sz), (0, 0, 0, 0))
+              inner = max(1, int(round(fg_sz * 0.68)))
+              inner_img = sq.resize((inner, inner), Image.Resampling.LANCZOS)
+              off = (fg_sz - inner) // 2
+              fg.alpha_composite(inner_img, (off, off))
+              fg.save(os.path.join(out_dir, "ic_launcher_foreground.png"), format="PNG")
+
+          if logo_path == "_kp_fetched_logo.png" and os.path.exists(logo_path):
+              os.remove(logo_path)
+          print("Generated all 15 Android mipmap icons (legacy, round & adaptive foreground) from logo.png!")
+          PYEOF
+
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
