@@ -1,4 +1,4 @@
-name: Build KeyPulse Offline Windows EXE
+name: Build KeyPulse Offline APK
 
 on:
   push:
@@ -9,25 +9,19 @@ permissions:
   contents: write
 
 jobs:
-  build-exe:
-    runs-on: windows-latest
+  build-apk:
+    runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: '3.11'
-
       - name: Unpack ZIP automatically if uploaded as single archive
-        shell: bash
         run: |
-          python - <<'PYEOF'
+          python3 - <<'PYEOF'
           import os, glob, shutil, zipfile
 
-          if not os.path.exists("app/src/main/assets/www/index.html"):
+          if not os.path.exists("settings.gradle") or not os.path.exists("app/src/main/assets/www/index.html"):
               zips = sorted(glob.glob("*.zip"), key=lambda p: (0 if "updated" in p.lower() else 1, p.lower()))
               if zips:
                   zf_path = zips[0]
@@ -49,6 +43,8 @@ jobs:
 
                   if src_root:
                       for item in os.listdir(src_root):
+                          if item == ".github":
+                              continue
                           s = os.path.join(src_root, item)
                           d = os.path.join(".", item)
                           if os.path.isdir(s):
@@ -57,20 +53,16 @@ jobs:
                               shutil.copy2(s, d)
                   shutil.rmtree(unpack_dir, ignore_errors=True)
 
+          if not os.path.exists("settings.gradle"):
+              raise SystemExit("ERROR: settings.gradle not found!")
           if not os.path.exists("app/src/main/assets/www/index.html"):
               raise SystemExit("ERROR: app/src/main/assets/www/index.html not found!")
           print("Project unpacked and verified!")
           PYEOF
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-
-      - name: Remove Login, Leaderboard, Firebase & App-Download UI + Apply Desktop Polish
-        shell: bash
+      - name: Remove Login, Leaderboard, Firebase & App-Download UI + Apply APK Polish
         run: |
-          python - <<'PYEOF'
+          python3 - <<'PYEOF'
           import os, re
 
           html_path = "app/src/main/assets/www/index.html"
@@ -86,13 +78,13 @@ jobs:
               html = re.sub(r'\s*<!-- MERGED ACCOUNT & CLOUD SYNC CARD[^>]*-->\s*<button class="settings-account-card" id="btnCloudProfile"[^>]*>.*?</button>', '', html, flags=re.S)
               html = re.sub(r'\s*<button class="settings-account-card" id="btnCloudProfile"[^>]*>.*?</button>', '', html, flags=re.S)
 
-              # 2. Remove redundant "App" Download trigger & Download Apps Modal inside standalone Windows EXE
+              # 2. Remove redundant "App" Download trigger & Download Apps Modal inside Android APK
               html = re.sub(r'\s*<button class="dl-ios-trigger" id="btnDownloadApps"[^>]*>.*?</button>', '', html, flags=re.S)
               html = re.sub(r'\s*<!-- DOWNLOAD OFFLINE APPS MODAL[^>]*-->\s*<div class="modal-backdrop" id="downloadAppsModal">.*?(?=<!-- SHORTCUTS CHEAT SHEET MODAL -->)', '\n\n', html, count=1, flags=re.S)
 
               # 3. Remove Leaderboard buttons, World #1 pods, and switch telemetry grid to clean 2-column layout
               html = re.sub(r'\s*<div class="arcade-hero-actions">\s*<button class="arcade-lb-btn" id="btnOpenLeaderboard".*?</div>', '', html, count=1, flags=re.S)
-              html = html.replace('<span id="arcadePlayerTag">Guest · Local</span>', '<span id="arcadePlayerTag">Offline · Saved on PC</span>')
+              html = html.replace('<span id="arcadePlayerTag">Guest · Local</span>', '<span id="arcadePlayerTag">Offline · Saved on device</span>')
               html = re.sub(r'\s*<div class="tele-box world"><span>World #1</span><b class="hub-world-best">[^<]*</b></div>', '', html, flags=re.S)
               html = html.replace(
                   ".arcade-telemetry {\n  display: grid;\n  grid-template-columns: repeat(3, 1fr);",
@@ -154,14 +146,15 @@ jobs:
               html = re.sub(r"\s*const lbBtn = card\.querySelector\('\.hub-lb-mini'\);", '', html, count=1)
               html = re.sub(r"\s*if \(lbBtn\) lbBtn\.addEventListener\('click', \(e\) => \{\s*e\.stopPropagation\(\);\s*if \(window\.openKeyPulseLeaderboard\)[^}]*\}\);", '', html, count=1, flags=re.S)
               html = re.sub(r"\s*const btnDownloadApps = \$\('btnDownloadApps'\);\s*if \(btnDownloadApps\) btnDownloadApps\.onclick = [^\n]+", '', html, count=1)
+              html = re.sub(r"\s*if \(window\.KeyPulseNative\) \{\s*const dlBtn = document\.getElementById\('btnDownloadApps'\);\s*if \(dlBtn\) dlBtn\.style\.display = 'none';\s*\}", '', html, count=1, flags=re.S)
 
               # 8. Strip Firebase lazy loader completely (zero external Firebase network calls)
               html = re.sub(r'\s*async function loadFirebaseWhenOnline\(\) \{.*?\n  \}', '', html, count=1, flags=re.S)
               html = re.sub(r'\s*loadFirebaseWhenOnline\(\);', '', html)
               html = re.sub(r'\s*let _cloudLoaderStarted = false;', '', html)
 
-          if "KP_V30_DESKTOP_POLISH" not in html:
-              # Responsive XP strip & Spacebar / Physical Keyboard Shortcut polish
+          if "KP_V30_APK_POLISH" not in html:
+              # Mobile XP strip layout + Spacebar & OTG Physical Keyboard polish
               html = html.replace(
                   ".arcade-xp-strip { grid-template-columns: 1fr; gap: 9px; }",
                   ".arcade-xp-strip { grid-template-columns: minmax(0, 1fr) auto; gap: 10px; }\n  .arcade-xp-strip .xp-bar-wrap { grid-column: 1 / -1; }\n  .arcade-rank-badge { min-width: 0; }\n  .rank-meta { min-width: 0; }\n  .rank-meta strong, .rank-meta span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }",
@@ -173,8 +166,18 @@ jobs:
                   1
               )
               html = html.replace(
+                  "                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    if(char !== ' ') {\n                        // Keyboard input ko direct bhej raha hai\n                        this.handleKeyDown({ key: char, preventDefault: () => {} });\n                    }\n                }",
+                  "                if(val.length > 0) {\n                    let char = val[val.length-1];\n                    this.handleKeyDown({ key: char, code: char === ' ' ? 'Space' : undefined, preventDefault: () => {} });\n                }",
+                  1
+              )
+              html = html.replace(
                   "        // 1. Space Bar (Grenade)\n        if(e.code === 'Space') { \n            e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }",
                   "        // 1. Space Bar (Grenade)\n        if(e.key === ' ' || e.code === 'Space' || e.keyCode === 32) { \n            if (e.preventDefault) e.preventDefault(); \n            this.handleSpace(); \n            return; \n        }",
+                  1
+              )
+              html = html.replace(
+                  "                if(val.length > 0) {\n                    let char = val.slice(-1);\n                    if(/[A-Z]/.test(char)) {\n                        this.handleInput(char);\n                    }\n                }",
+                  "                if(val.length > 0) {\n                    let rawCh = val.slice(-1);\n                    if(rawCh === ' ') { this.handleSpace(); } else { let char = rawCh.toUpperCase(); if(/[A-Z]/.test(char)) this.handleInput(char); }\n                }",
                   1
               )
 
@@ -243,6 +246,12 @@ jobs:
               if exact_target in html:
                   html = html.replace(exact_target, exact_repl, 1)
 
+              # Prevent double-character firing with OTG / Bluetooth physical keyboards on Android WebView
+              html = html.replace(
+                  "    if (performance.now() - state.lastPhysicalKeyTs < 38) { syncHiddenInput(); return; }",
+                  "    if (performance.now() - state.lastPhysicalKeyTs < 90) { syncHiddenInput(); return; }",
+                  1
+              )
               html = html.replace(
                   "    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const k = (e.key || '').toLowerCase();",
                   "    if (e.altKey && !e.ctrlKey && !e.metaKey) {\n      const codeMap = { KeyR:'r', KeyW:'w', KeyG:'g', Digit1:'1', Digit2:'2', Digit3:'3', Digit4:'4', Numpad1:'1', Numpad2:'2', Numpad3:'3', Numpad4:'4', KeyL:'l', KeyS:'s', KeyK:'k', KeyH:'h', KeyF:'f', KeyZ:'z', Comma:',', Slash:'/' };\n      const k = (codeMap[e.code] || (e.key && e.key.length === 1 ? e.key : '') || '').toLowerCase();",
@@ -254,7 +263,7 @@ jobs:
                   1
               )
 
-              html = html.replace('</body>', '<script>/* KP_V30_DESKTOP_POLISH */</script>\n</body>', 1)
+              html = html.replace('</body>', '<script>/* KP_V30_APK_POLISH */</script>\n</body>', 1)
 
           # Verify zero login/leaderboard/app-download UI elements remain
           for forbidden in ('id="cloudModal"', 'id="leaderboardModal"', 'id="btnCloudProfile"', 'id="btnOpenLeaderboard"', 'id="btnDownloadApps"', 'id="downloadAppsModal"', 'class="hub-lb-mini"', 'class="tele-box world"', 'firebase-app-compat.js'):
@@ -262,13 +271,12 @@ jobs:
 
           with open(html_path, "w", encoding="utf-8") as f:
               f.write(html)
-          print("Patched index.html cleanly (Login, Leaderboard, Firebase & App-Download UI completely removed)!")
+          print("Patched APK index.html cleanly (Login, Leaderboard, Firebase & App-Download UI removed)!")
           PYEOF
 
-      - name: Bundle custom typing & game SFX MP3 sounds into EXE
-        shell: bash
+      - name: Bundle custom typing & game SFX MP3 sounds into APK
         run: |
-          python - <<'PYEOF'
+          python3 - <<'PYEOF'
           import os, re, shutil, json
 
           www_dir = "app/src/main/assets/www"
@@ -335,6 +343,7 @@ jobs:
           found.sort(key=sort_key)
 
           bundled_log = []
+          typing_bundled_count = 0
           sfx_slugs_bundled = set()
           seen_dest = set()
 
@@ -345,6 +354,7 @@ jobs:
               if low in typing_canonical:
                   dest_name = typing_canonical[low]
                   is_sfx = False
+                  typing_bundled_count += 1
               elif mapped in game_sfx_slugs:
                   dest_name = mapped + ".mp3"
                   is_sfx = True
@@ -373,13 +383,23 @@ jobs:
               with open(html_path, "r", encoding="utf-8") as f:
                   html = f.read()
 
-              # Enable eager typing MP3 preloading on local HTTP desktop server
-              html = html.replace(
-                  "if (location.protocol.startsWith('http') && !window.KeyPulseNative) {",
-                  "if (location.protocol.startsWith('http')) {"
-              )
+              # Enable eager typing MP3 preloading inside APK if custom typing MP3s were bundled
+              if typing_bundled_count > 0:
+                  html = html.replace(
+                      "if (location.protocol.startsWith('http') && !window.KeyPulseNative) {\n    preloadRealMp3Sounds();",
+                      "if (location.protocol.startsWith('http')) {\n    preloadRealMp3Sounds();",
+                      1
+                  )
 
-              # Restrict TypingGamesModule SFX preload/playback to only bundled MP3s (zero 404 noise!)
+              # Enable eager game SFX preload if game SFX MP3s were bundled
+              if len(sfx_slugs_bundled) > 0:
+                  html = html.replace(
+                      "if (location.protocol.startsWith('http') && !window.KeyPulseNative) {\n      this.initGameAudio();",
+                      "if (location.protocol.startsWith('http')) {\n      this.initGameAudio();",
+                      1
+                  )
+
+              # Restrict TypingGamesModule SFX preload/playback strictly to bundled MP3s (zero 404 noise!)
               sfx_list_json = json.dumps(sorted(sfx_slugs_bundled))
               old_init_sfx = (
                   "  initGameAudio() {\n"
@@ -422,186 +442,51 @@ jobs:
 
               with open(html_path, "w", encoding="utf-8") as f:
                   f.write(html)
-              print(f"Configured offline game SFX manifest ({len(sfx_slugs_bundled)} bundled SFX)")
+              print(f"Configured APK audio manifest ({typing_bundled_count} typing MP3s, {len(sfx_slugs_bundled)} game SFX)")
           PYEOF
 
-      - name: Prepare Electron Desktop App & Windows Icon
-        shell: bash
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Ensure Android SDK 34 & Licenses
         run: |
-          python -m pip install --quiet pillow
-          python - <<'PYEOF'
-          import os, json, shutil
-          from PIL import Image, ImageOps
+          SDK_ROOT="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          SDKMGR="$SDK_ROOT/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMGR" ]; then
+            SDKMGR=$(find "$SDK_ROOT" -name "sdkmanager" -type f 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+            "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
+          fi
 
-          desk = "desktop-build"
-          if os.path.exists(desk):
-              shutil.rmtree(desk)
-          os.makedirs(desk, exist_ok=True)
-
-          # Copy patched www/ (with all MP3s) into desktop-build/www
-          shutil.copytree("app/src/main/assets/www", os.path.join(desk, "www"))
-
-          # Find custom logo.png or fallback to app icon
-          logo_path = None
-          for root, dirs, files in os.walk("."):
-              if any(p in ('.git', '_kp_unpack', 'desktop-build', 'app') for p in os.path.normpath(root).split(os.sep)):
-                  dirs[:] = []
-                  continue
-              for fn in sorted(files):
-                  if fn.lower() == "logo.png":
-                      logo_path = os.path.join(root, fn)
-                      break
-              if logo_path:
-                  break
-
-          if not logo_path:
-              fallback = "app/src/main/res/mipmap-xxxhdpi/ic_launcher.png"
-              if os.path.exists(fallback):
-                  logo_path = fallback
-
-          ico_path = os.path.join(desk, "icon.ico")
-          if logo_path:
-              src = ImageOps.exif_transpose(Image.open(logo_path)).convert("RGBA")
-              side = max(src.width, src.height)
-              sq = Image.new("RGBA", (side, side), (0, 0, 0, 0))
-              sq.alpha_composite(src, ((side - src.width) // 2, (side - src.height) // 2))
-              sq = sq.resize((256, 256), Image.Resampling.LANCZOS)
-              sq.save(ico_path, format="ICO", sizes=[(256, 256), (128, 128), (64, 64), (48, 48), (32, 32), (16, 16)])
-              print(f"Generated Windows icon.ico from {logo_path}")
-
-          pkg = {
-              "name": "keypulse-studio",
-              "version": "2.0.0",
-              "description": "KeyPulse — Offline English & Hindi Typing Studio with 5 Arcade Games",
-              "main": "main.js",
-              "scripts": {
-                  "dist": "electron-builder --win portable"
-              },
-              "devDependencies": {
-                  "electron": "^31.7.7",
-                  "electron-builder": "^24.13.3"
-              },
-              "build": {
-                  "appId": "com.keypulse.studio",
-                  "productName": "KeyPulse Studio",
-                  "files": ["main.js", "www/**/*", "icon.ico"],
-                  "win": {
-                      "target": ["portable"],
-                      "icon": "icon.ico"
-                  },
-                  "portable": {
-                      "artifactName": "KeyPulse-Studio-Windows.exe"
-                  }
-              }
-          }
-          with open(os.path.join(desk, "package.json"), "w", encoding="utf-8") as f:
-              json.dump(pkg, f, indent=2)
-
-          main_js = r'''const { app, BrowserWindow, shell } = require('electron');
-          const http = require('http');
-          const fs = require('fs');
-          const path = require('path');
-
-          const WWW_DIR = path.join(__dirname, 'www');
-          const MIME = {
-            '.html': 'text/html; charset=utf-8',
-            '.js': 'application/javascript; charset=utf-8',
-            '.css': 'text/css; charset=utf-8',
-            '.json': 'application/json; charset=utf-8',
-            '.mp3': 'audio/mpeg',
-            '.wav': 'audio/wav',
-            '.png': 'image/png',
-            '.jpg': 'image/jpeg',
-            '.svg': 'image/svg+xml',
-            '.ico': 'image/x-icon',
-            '.woff2': 'font/woff2'
-          };
-
-          let server = null;
-
-          function startLocalServer() {
-            return new Promise((resolve) => {
-              server = http.createServer((req, res) => {
-                const cleanUrl = (req.url || '/').split('?')[0];
-                let rel = cleanUrl === '/' ? 'index.html' : decodeURIComponent(cleanUrl.replace(/^\/+/, ''));
-                const filePath = path.join(WWW_DIR, rel);
-                if (!filePath.startsWith(WWW_DIR) || !fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
-                  res.writeHead(404, { 'Content-Type': 'text/plain' });
-                  res.end('Not Found');
-                  return;
-                }
-                const ext = path.extname(filePath).toLowerCase();
-                res.writeHead(200, { 'Content-Type': MIME[ext] || 'application/octet-stream' });
-                fs.createReadStream(filePath).pipe(res);
-              });
-              server.listen(0, '127.0.0.1', () => {
-                resolve(server.address().port);
-              });
-            });
-          }
-
-          async function createWindow() {
-            const port = await startLocalServer();
-            const win = new BrowserWindow({
-              width: 1280,
-              height: 820,
-              minWidth: 880,
-              minHeight: 600,
-              backgroundColor: '#05070a',
-              title: 'KeyPulse Studio',
-              icon: path.join(__dirname, 'icon.ico'),
-              autoHideMenuBar: true,
-              webPreferences: {
-                contextIsolation: true,
-                nodeIntegration: false,
-                sandbox: true
-              }
-            });
-
-            win.setMenuBarVisibility(false);
-            win.loadURL(`http://127.0.0.1:${port}/index.html`);
-
-            win.webContents.setWindowOpenHandler(({ url }) => {
-              if (url.startsWith('http://127.0.0.1')) return { action: 'allow' };
-              shell.openExternal(url);
-              return { action: 'deny' };
-            });
-          }
-
-          app.whenReady().then(createWindow);
-          app.on('window-all-closed', () => {
-            if (server) { try { server.close(); } catch (_) {} }
-            if (process.platform !== 'darwin') app.quit();
-          });
-          '''
-          main_js_clean = "\n".join(ln[10:] if ln.startswith("          ") else ln for ln in main_js.splitlines())
-          with open(os.path.join(desk, "main.js"), "w", encoding="utf-8") as f:
-              f.write(main_js_clean)
-          print("Electron desktop-build scaffold ready!")
-          PYEOF
-
-      - name: Build Portable Windows EXE
-        shell: bash
+      - name: Build Debug APK
         run: |
-          cd desktop-build
-          npm install --no-audit --no-fund
-          npm run dist
-          cd ..
-          cp desktop-build/dist/KeyPulse-Studio-Windows.exe KeyPulse-Studio-Windows.exe
-          ls -lh KeyPulse-Studio-Windows.exe
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk KeyPulse-Studio-Offline.apk
+          ls -lh KeyPulse-Studio-Offline.apk
 
-      - name: Upload Windows EXE Artifact
+      - name: Upload APK Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: KeyPulse-Studio-Windows-EXE
-          path: KeyPulse-Studio-Windows.exe
+          name: KeyPulse-Studio-APK
+          path: KeyPulse-Studio-Offline.apk
           retention-days: 30
 
       - name: Publish Direct Download Release
         continue-on-error: true
-        shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           gh release view latest >/dev/null 2>&1 || gh release create latest --title "KeyPulse Offline Builds (Latest)" --notes "Direct offline-ready Android APK & Windows EXE builds."
-          gh release upload latest KeyPulse-Studio-Windows.exe --clobber
+          gh release upload latest KeyPulse-Studio-Offline.apk --clobber
