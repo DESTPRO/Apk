@@ -470,6 +470,29 @@ jobs:
             "$SDKMGR" "platforms;android-34" "build-tools;34.0.0" > /dev/null 2>&1 || true
           fi
 
+      - name: Fix Kotlin Duplicate Classes in app/build.gradle
+        run: |
+          python3 - <<'PYEOF'
+          import os, re
+
+          gradle_path = "app/build.gradle"
+          with open(gradle_path, "r", encoding="utf-8") as f:
+              txt = f.read()
+
+          if "kotlin-bom" not in txt:
+              txt = re.sub(
+                  r'(dependencies\s*\{)',
+                  r"\1\n    implementation platform('org.jetbrains.kotlin:kotlin-bom:1.8.22')",
+                  txt,
+                  count=1
+              )
+              with open(gradle_path, "w", encoding="utf-8") as f:
+                  f.write(txt)
+              print("Injected kotlin-bom:1.8.22 into app/build.gradle to resolve duplicate classes!")
+          else:
+              print("kotlin-bom already present in app/build.gradle.")
+          PYEOF
+
       - name: Build Debug APK
         run: |
           gradle assembleDebug --no-daemon --stacktrace
